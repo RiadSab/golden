@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inventaire · Console DevOps</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">&gt;_</span>
+      <div>
+        <h1>Inventaire</h1>
+        <p class="subtitle">Console DevOps · Azure · Terraform · Ansible</p>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span id="env" class="chip" title="Environnement">env : local</span>
+      <span id="health" class="status status-unknown" title="État de l'API"><span class="dot"></span><span class="label">API …</span></span>
+    </div>
+  </header>
+  <div class="accent-bar" aria-hidden="true"></div>
+
+  <main>
+    <section class="panel monitor" aria-labelledby="monitor-title">
+      <div class="panel-head">
+        <h2 id="monitor-title">Supervision</h2>
+        <span class="muted small" id="last-check">Dernier contrôle : —</span>
+      </div>
+      <ol class="checks">
+        <li id="check-front" class="check"><span class="dot"></span><div><strong>Front</strong><span class="detail">chargé</span></div></li>
+        <li id="check-api" class="check"><span class="dot"></span><div><strong>API</strong><span class="detail">—</span></div></li>
+        <li id="check-db" class="check"><span class="dot"></span><div><strong>PostgreSQL</strong><span class="detail">—</span></div></li>
+        <li id="check-version" class="check"><span class="dot"></span><div><strong>Version</strong><span class="detail">—</span></div></li>
+      </ol>
+    </section>
+
+    <section class="kpis" aria-label="Indicateurs">
+      <div class="kpi"><span class="kpi-label">Articles</span><span class="kpi-value" id="kpi-count">—</span></div>
+      <div class="kpi"><span class="kpi-label">Unités en stock</span><span class="kpi-value" id="kpi-units">—</span></div>
+      <div class="kpi"><span class="kpi-label">Valeur du stock</span><span class="kpi-value" id="kpi-value">—</span></div>
+      <div class="kpi"><span class="kpi-label">Latence API (moy.)</span><span class="kpi-value" id="kpi-latency">—</span></div>
+    </section>
+
+    <div class="grid">
+      <section class="panel">
+        <h2 id="form-title">Nouvel article</h2>
+        <form id="item-form" novalidate>
+          <input type="hidden" id="item-id">
+          <label>Nom
+            <input id="name" required maxlength="100" placeholder="Ex. Serveur rack 1U">
+          </label>
+          <label>Description
+            <textarea id="description" maxlength="1000" rows="3" placeholder="Optionnel"></textarea>
+          </label>
+          <div class="row">
+            <label>Quantité
+              <input id="quantity" type="number" min="0" step="1" value="0">
+            </label>
+            <label>Prix unitaire (€)
+              <input id="price" type="number" min="0" step="0.01" value="0">
+            </label>
+          </div>
+          <p id="form-error" class="error" role="alert"></p>
+          <div class="actions">
+            <button type="submit" id="submit-btn" class="btn btn-primary">Ajouter</button>
+            <button type="button" id="cancel-btn" class="btn btn-ghost" hidden>Annuler</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Articles</h2>
+          <div class="panel-tools">
+            <input id="search" type="search" placeholder="Filtrer…" aria-label="Filtrer les articles">
+            <button type="button" id="refresh-btn" class="btn btn-ghost">Rafraîchir</button>
+          </div>
+        </div>
+        <p id="list-error" class="error" role="alert"></p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>ID</th><th>Nom</th><th>Description</th><th class="num">Qté</th><th class="num">Prix</th><th>Modifié</th><th></th></tr>
+            </thead>
+            <tbody id="items"></tbody>
+          </table>
+        </div>
+        <p id="empty" class="empty" hidden>Aucun article. Créez-en un avec le formulaire.</p>
+      </section>
+    </div>
+
+    <section class="panel console" aria-labelledby="log-title">
+      <div class="panel-head">
+        <h2 id="log-title">Journal des appels API</h2>
+        <button type="button" id="clear-log" class="btn btn-ghost btn-dark">Vider</button>
+      </div>
+      <ol id="log" class="log"><li class="log-empty">En attente d'appels…</li></ol>
+    </section>
+  </main>
+
+  <footer>
+    <span>API : <code id="api-url"></code></span>
+    <span>Hackathon DevOps · Cloud · IA agentique</span>
+  </footer>
+
+  <script src="config.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
