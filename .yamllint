@@ -1,0 +1,12 @@
+extends: default
+
+ignore: |
+  .venv/
+  .idea/
+
+rules:
+  line-length:
+    max: 140
+  document-start: disable
+  truthy:
+    check-keys: false

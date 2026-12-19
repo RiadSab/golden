@@ -2,4 +2,40 @@ __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+.ruff_cache/
+.ansible/
+
+# IDE
+.idea/
+.vscode/
+
+# Secrets and local configuration (never commit)
 .env
+.env.*
+!.env.example
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+*.auto.tfvars
+secret*.tfvars
+backend.hcl
+!backend.hcl.example
+
+# Ansible
+*.retry
+
+# Agent runtime files
+agent-data/
+*.log
+
+# Local drafts: notes, plans
+draft/
