@@ -1,0 +1,25 @@
+---
+app_name: "{{ app_slug }}"
+app_version: "1.0.0"
+log_level: "INFO"
+fqdn: ""
+
+# Public port of the API on the VM (Nginx), and internal port of uvicorn.
+api_port: 8000
+api_internal_port: 8001
+
+app_user: inventaire
+app_root: /opt/inventaire
+app_env_dir: /etc/inventaire
+web_root: /var/www/inventaire
+
+db_name: inventaire
+db_user: inventaire
+
+backend_src: "{{ playbook_dir }}/../backend"
+frontend_src: "{{ playbook_dir }}/../frontend"
+
+allowed_origins: >-
+  {{ (['http://' ~ public_host] + ((fqdn | length > 0) | ternary(['http://' ~ fqdn], []))) | join(',') }}
+
+apt_lock_timeout: 600

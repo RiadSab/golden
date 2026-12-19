@@ -1,0 +1,42 @@
+---
+- name: Install PostgreSQL and the driver used by Ansible
+  ansible.builtin.apt:
+    name:
+      - postgresql
+      - python3-psycopg2
+    state: present
+    lock_timeout: "{{ apt_lock_timeout }}"
+
+- name: Start PostgreSQL at boot
+  ansible.builtin.service:
+    name: postgresql
+    state: started
+    enabled: true
+
+- name: Listen on localhost only
+  become: true
+  become_user: postgres
+  community.postgresql.postgresql_alter_system:
+    param: listen_addresses
+    value: localhost
+  notify: Restart postgresql
+
+- name: Create the application role
+  become: true
+  become_user: postgres
+  community.postgresql.postgresql_user:
+    name: "{{ db_user }}"
+    password: "{{ db_password }}"
+    role_attr_flags: NOSUPERUSER,NOCREATEDB,NOCREATEROLE
+  no_log: true
+
+- name: Create the application database
+  become: true
+  become_user: postgres
+  community.postgresql.postgresql_db:
+    name: "{{ db_name }}"
+    owner: "{{ db_user }}"
+    encoding: UTF-8
+
+- name: Apply a pending restart now, before the API starts
+  ansible.builtin.meta: flush_handlers

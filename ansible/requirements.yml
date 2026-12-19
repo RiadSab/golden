@@ -1,0 +1,5 @@
+# Only needed with ansible-core; the full "ansible" package already ships it.
+#   ansible-galaxy collection install -r ansible/requirements.yml
+collections:
+  - name: community.postgresql
+    version: ">=4.0.0"  # postgresql_alter_system
