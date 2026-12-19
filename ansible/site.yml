@@ -1,0 +1,51 @@
+---
+# Configures one Inventaire VM: PostgreSQL, the FastAPI backend (systemd),
+# the static front and Nginx. Idempotent: a second run reports no changes.
+#
+# Variables expected (passed by the pipeline with -e @vars.json):
+#   app_slug, app_name, public_host, db_password
+# Optional: fqdn, api_port, app_version, log_level
+
+- name: Configure an Inventaire application VM
+  hosts: app
+  become: true
+  gather_facts: false
+
+  pre_tasks:
+    - name: Wait until SSH answers (the VM may still be booting)
+      ansible.builtin.wait_for_connection:
+        timeout: 600
+
+    - name: Gather facts
+      ansible.builtin.setup:
+
+    - name: Check required variables
+      ansible.builtin.assert:
+        that:
+          - app_slug is defined and app_slug | length > 0
+          - public_host is defined and public_host | length > 0
+          - db_password is defined and db_password | length >= 16
+        fail_msg: "app_slug, public_host and db_password must be provided"
+        quiet: true
+
+  roles:
+    - common
+    - postgresql
+    - api
+    - front
+
+  post_tasks:
+    - name: Wait until the API reports a healthy database (through Nginx)
+      ansible.builtin.uri:
+        url: "http://127.0.0.1/health"
+        return_content: true
+      register: health
+      until: health.status == 200 and (health.json.database | default('')) == 'ok'
+      retries: 30
+      delay: 5
+      changed_when: false
+
+    - name: Check the dedicated API port
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ api_port }}/health"
+      changed_when: false
