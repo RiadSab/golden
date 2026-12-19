@@ -1,0 +1,65 @@
+---
+- name: Install Nginx
+  ansible.builtin.apt:
+    name: nginx
+    state: present
+    lock_timeout: "{{ apt_lock_timeout }}"
+
+- name: Create the web root
+  ansible.builtin.file:
+    path: "{{ web_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Copy the static front (config.js is generated below)
+  ansible.builtin.copy:
+    src: "{{ frontend_src }}/{{ item }}"
+    dest: "{{ web_root }}/{{ item }}"
+    owner: root
+    group: root
+    mode: "0644"
+  loop:
+    - index.html
+    - app.js
+    - style.css
+
+- name: Generate config.js (same-origin API through Nginx)
+  ansible.builtin.template:
+    src: config.js.j2
+    dest: "{{ web_root }}/config.js"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Install the Nginx site
+  ansible.builtin.template:
+    src: nginx-inventaire.conf.j2
+    dest: /etc/nginx/sites-available/inventaire
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload nginx
+
+- name: Enable the site
+  ansible.builtin.file:
+    src: /etc/nginx/sites-available/inventaire
+    dest: /etc/nginx/sites-enabled/inventaire
+    state: link
+  notify: Reload nginx
+
+- name: Disable the default site
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  notify: Reload nginx
+
+- name: Start Nginx at boot
+  ansible.builtin.service:
+    name: nginx
+    state: started
+    enabled: true
+
+- name: Apply the new configuration now
+  ansible.builtin.meta: flush_handlers

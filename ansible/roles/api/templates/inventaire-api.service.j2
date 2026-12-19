@@ -1,0 +1,29 @@
+# {{ ansible_managed }}
+[Unit]
+Description=Inventaire API (FastAPI / uvicorn) - {{ app_name }}
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+
+[Service]
+Type=simple
+User={{ app_user }}
+Group={{ app_user }}
+WorkingDirectory={{ app_root }}/backend
+EnvironmentFile={{ app_env_dir }}/api.env
+# Only reachable through Nginx (ports 80 and {{ api_port }}).
+ExecStart={{ app_root }}/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port {{ api_internal_port }} --proxy-headers --forwarded-allow-ips 127.0.0.1
+Restart=always
+RestartSec=3
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

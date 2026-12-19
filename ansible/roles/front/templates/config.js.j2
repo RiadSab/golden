@@ -1,0 +1,4 @@
+// {{ ansible_managed }}
+// Empty API_URL: the front calls the API on its own origin, proxied by Nginx.
+window.API_URL = "";
+window.APP_ENV = {{ app_name | string | to_json }};

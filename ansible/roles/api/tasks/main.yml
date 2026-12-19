@@ -1,0 +1,88 @@
+---
+- name: Install Python tooling
+  ansible.builtin.apt:
+    name:
+      - python3-venv
+      - python3-pip
+    state: present
+    lock_timeout: "{{ apt_lock_timeout }}"
+
+- name: Create the service account
+  ansible.builtin.user:
+    name: "{{ app_user }}"
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ app_root }}"
+    create_home: false
+
+- name: Create the application folders
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: "{{ app_user }}"
+    mode: "0755"
+  loop:
+    - "{{ app_root }}"
+    - "{{ app_root }}/backend"
+
+- name: Copy the backend code (tests are not deployed)
+  ansible.builtin.copy:
+    src: "{{ backend_src }}/app"
+    dest: "{{ app_root }}/backend/"
+    owner: root
+    group: "{{ app_user }}"
+    mode: "u=rwX,g=rX,o="
+  notify: Restart inventaire-api
+
+- name: Copy the backend requirements
+  ansible.builtin.copy:
+    src: "{{ backend_src }}/requirements.txt"
+    dest: "{{ app_root }}/backend/requirements.txt"
+    owner: root
+    group: "{{ app_user }}"
+    mode: "0644"
+
+- name: Install the dependencies in a virtualenv (no change when already installed)
+  ansible.builtin.pip:
+    requirements: "{{ app_root }}/backend/requirements.txt"
+    virtualenv: "{{ app_root }}/venv"
+    virtualenv_command: python3 -m venv
+  notify: Restart inventaire-api
+
+- name: Create the configuration folder
+  ansible.builtin.file:
+    path: "{{ app_env_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Write the environment file (read by systemd as root)
+  ansible.builtin.template:
+    src: api.env.j2
+    dest: "{{ app_env_dir }}/api.env"
+    owner: root
+    group: root
+    mode: "0600"
+  no_log: true
+  notify: Restart inventaire-api
+
+- name: Install the systemd unit
+  ansible.builtin.template:
+    src: inventaire-api.service.j2
+    dest: /etc/systemd/system/inventaire-api.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart inventaire-api
+
+- name: Enable and start the API
+  ansible.builtin.systemd:
+    name: inventaire-api
+    enabled: true
+    state: started
+    daemon_reload: true
+
+- name: Restart now if the code or configuration changed
+  ansible.builtin.meta: flush_handlers
