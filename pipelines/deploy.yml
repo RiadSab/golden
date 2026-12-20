@@ -119,7 +119,7 @@ stages:
     dependsOn: Validate
     jobs:
       - job: apply
-        displayName: terraform apply
+        displayName: terraform plan, policy check, apply
         steps:
           - template: templates/setup.yml
 
@@ -144,12 +144,17 @@ stages:
             parameters:
               appSlug: ${{ parameters.appSlug }}
 
+          - template: templates/conftest.yml
+
           - bash: |
               set -euo pipefail
               export TF_VAR_location="$(echo "$LOCATION" | xargs)"
               export TF_VAR_app_name="$(echo "$APP_NAME" | xargs)"
-              terraform apply -input=false -auto-approve
-            displayName: terraform apply
+              terraform plan -input=false -out=tfplan
+              # JSON for the policy check. It can hold secrets already in the state
+              # (before values): kept in the job's temp folder, never published.
+              terraform show -json tfplan > "$(Agent.TempDirectory)/plan.json"
+            displayName: terraform plan
             workingDirectory: infra/app
             env:
               ARM_CLIENT_ID: $(ARM_CLIENT_ID)
@@ -162,6 +167,27 @@ stages:
               TF_VAR_ssh_source_cidrs: $(SSH_SOURCE_CIDRS)
               LOCATION: ${{ parameters.location }}
               APP_NAME: ${{ parameters.appName }}
+
+          # The rules of the brief (policy/terraform): nothing reaches Azure unless
+          # the plan respects them.
+          - bash: |
+              set -euo pipefail
+              conftest test --no-color --policy "$(Build.SourcesDirectory)/policy/terraform" "$(Agent.TempDirectory)/plan.json"
+            displayName: Policy check (conftest)
+
+          - bash: terraform apply -input=false tfplan
+            displayName: terraform apply (the checked plan)
+            workingDirectory: infra/app
+            env:
+              ARM_CLIENT_ID: $(ARM_CLIENT_ID)
+              ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
+              ARM_TENANT_ID: $(ARM_TENANT_ID)
+              ARM_SUBSCRIPTION_ID: $(ARM_SUBSCRIPTION_ID)
+
+          - bash: rm -f "$(Agent.TempDirectory)/plan.json" tfplan
+            displayName: Remove the plan files
+            condition: always()
+            workingDirectory: infra/app
 
           - bash: |
               set -euo pipefail

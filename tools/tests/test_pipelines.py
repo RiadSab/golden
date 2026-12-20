@@ -152,3 +152,37 @@ class ConftestInstallTests(unittest.TestCase):
             result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse((Path(tmp) / "tools/conftest/0.71.1/conftest").exists())
+
+
+class PolicyGateTests(unittest.TestCase):
+    """deploy.yml: plan, then conftest on that plan, then apply exactly that plan."""
+
+    def setUp(self):
+        self.text = (PIPELINES / "deploy.yml").read_text(encoding="utf-8")
+
+    def test_only_the_checked_plan_is_applied(self):
+        plan = self.text.index("terraform plan -input=false -out=tfplan")
+        check = self.text.index("conftest test --no-color --policy")
+        apply = self.text.index("terraform apply -input=false tfplan")
+        self.assertLess(plan, check)
+        self.assertLess(check, apply)
+        self.assertNotIn("terraform apply -input=false -auto-approve", self.text)
+
+    def run_policy_step(self, conftest_exit: int) -> subprocess.CompletedProcess:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "conftest"
+            fake.write_text(f'#!/bin/sh\necho "$*" > "{tmp}/args"\nexit {conftest_exit}\n', encoding="utf-8")
+            fake.chmod(0o755)
+            script = bash_step("deploy.yml", "conftest test").replace("$(Agent.TempDirectory)", tmp)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}"}
+            result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+            self.args = (Path(tmp) / "args").read_text(encoding="utf-8")
+            return result
+
+    def test_a_denied_plan_fails_the_step(self):
+        self.assertNotEqual(self.run_policy_step(1).returncode, 0)
+        self.assertIn("/policy/terraform", self.args)
+        self.assertIn("plan.json", self.args)
+
+    def test_a_compliant_plan_passes(self):
+        self.assertEqual(self.run_policy_step(0).returncode, 0)
