@@ -231,8 +231,8 @@ stages:
       - Infra
       - Configure
     variables:
-      FRONT_URL: $[ dependencies.Infra.outputs['apply.tfout.frontUrl'] ]
-      API_URL: $[ dependencies.Infra.outputs['apply.tfout.apiUrl'] ]
+      FRONT_URL: $[ stageDependencies.Infra.apply.outputs['tfout.frontUrl'] ]
+      API_URL: $[ stageDependencies.Infra.apply.outputs['tfout.apiUrl'] ]
     jobs:
       - job: smoke
         displayName: Smoke tests from outside the VM
@@ -276,8 +276,8 @@ stages:
       - Infra
       - Verify
     variables:
-      FRONT_URL: $[ dependencies.Infra.outputs['apply.tfout.frontUrl'] ]
-      API_URL: $[ dependencies.Infra.outputs['apply.tfout.apiUrl'] ]
+      FRONT_URL: $[ stageDependencies.Infra.apply.outputs['tfout.frontUrl'] ]
+      API_URL: $[ stageDependencies.Infra.apply.outputs['tfout.apiUrl'] ]
     jobs:
       - job: publish
         displayName: urls.json artifact
