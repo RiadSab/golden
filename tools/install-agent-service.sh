@@ -11,6 +11,7 @@ if [ ! -f "$repo/.env" ]; then
   exit 1
 fi
 chmod 600 "$repo/.env"
+chmod +x "$repo/tools/install-runner.sh" "$repo/tools/inhibit-sleep.sh"
 
 mkdir -p "$unit_dir"
 sed "s#%h/golden#$repo#g" "$repo/tools/golden-agent.service" > "$unit_dir/golden-agent.service"
@@ -23,6 +24,11 @@ if ! loginctl show-user "$USER" --property=Linger | grep -q "yes"; then
   echo "Enabling linger (may ask for your password)..."
   loginctl enable-linger "$USER"
 fi
+
+# Before the status line: under pipefail it exits non-zero when the agent is not
+# running yet, and the laptop must stay awake either way.
+echo "Installing root sleep/lid inhibitor (golden-stay-awake.service)..."
+"$repo/tools/install-runner.sh" --stay-awake
 
 systemctl --user --no-pager status golden-agent.service | head -n 5
 echo "Logs: journalctl --user -u golden-agent -f   or   $repo/agent-data/agent.log"

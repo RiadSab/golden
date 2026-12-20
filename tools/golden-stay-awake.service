@@ -1,0 +1,21 @@
+# systemd *system* unit (runs as root) that blocks idle suspend, sleep, and
+# lid-close suspend during the unattended final test — including at the login
+# screen after a reboot when no desktop user is logged in (where polkit refuses
+# unprivileged user-service inhibitor locks).
+#
+# Enable:  tools/install-runner.sh --stay-awake
+# Disable: tools/install-runner.sh --allow-sleep
+[Unit]
+Description=Keep laptop awake for Azure Pipelines and AI agent - team golden
+After=systemd-logind.service
+Wants=systemd-logind.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/systemd-inhibit --what=idle:sleep:handle-lid-switch --who=golden-stay-awake --why="Unattended hackathon final test (agent + runner)" --mode=block /usr/bin/sleep infinity
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
