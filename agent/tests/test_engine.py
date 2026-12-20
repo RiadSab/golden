@@ -1,9 +1,10 @@
 """Scenario tests of the decision engine (S1-S11 of the problem statement)."""
 
 import unittest
+from datetime import UTC, datetime
 
 from agent import messages
-from agent.devops import Run
+from agent.devops import Run, Stage
 from agent.engine import HEALTH_GRACE_SECONDS, Engine, check_health
 from agent.extract import Extractor, LlmAnswerError, LlmError, LlmFilteredError
 from agent.httpclient import HttpClient, HttpError, Response
@@ -933,3 +934,86 @@ class AuditRegressionTests(EngineTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProgressTests(EngineTestCase):
+    """The deployment comment is a live checklist, then a receipt is posted."""
+
+    NOW = datetime(2026, 12, 20, 3, 24, tzinfo=UTC)
+
+    def make_engine(self, extractor=None, **cfg):
+        def health(url):
+            self.health_calls.append(url)
+            return True
+
+        return Engine(
+            make_config(**cfg), self.devops, extractor or Extractor(None), health=health, now=lambda: self.NOW
+        )
+
+    def start(self):
+        self.devops.add_ticket(1, "Déploiement", COMPLETE, **{"System.CreatedDate": "2026-12-20T03:17:31Z"})
+        self.cycle()
+        return self.devops.comments[1][0]
+
+    def stages(self, *running):
+        done = [
+            Stage("Validate", "Validate", "completed", "succeeded", "2026-12-20T03:20:16Z", "2026-12-20T03:20:58Z", 1),
+            Stage(
+                "Infra",
+                "Infra (Terraform)",
+                "completed",
+                "succeeded",
+                "2026-12-20T03:21:04Z",
+                "2026-12-20T03:22:34Z",
+                2,
+            ),
+        ]
+        return done + list(running)
+
+    def test_checklist_starts_empty_and_is_edited_in_place(self):
+        comment = self.start()
+        self.assertIn("Avancement", comment["text"])
+        self.assertIn("⬜ Création de l'infrastructure Azure", comment["text"])
+        self.assertIn("10 à 15 minutes", comment["text"])  # no history yet
+
+        configure = Stage("Configure", "Configure (Ansible)", "inProgress", None, "2026-12-20T03:22:41Z", None, 3)
+        self.devops.stages[100] = self.stages(configure)
+        self.cycle()
+        text = self.devops.comments[1][0]["text"]
+        self.assertIn("✅ Création de l'infrastructure Azure (Terraform) : 1,5 min", text)
+        self.assertIn("⏳ Installation de l'application sur la VM (Ansible) : en cours depuis 1,3 min", text)
+        self.assertIn("⬜ Tests de l'application", text)
+        self.assertEqual(len(self.devops.comment_texts(1)), 1, "edited, not a new comment")
+        self.assertEqual(self.devops.updates, [(1, comment["id"])])
+
+        self.cycle(2)  # nothing changed: no more edits
+        self.assertEqual(len(self.devops.updates), 1)
+
+    def test_restart_finds_its_comment_and_keeps_the_app_name(self):
+        comment = self.start()
+        self.engine = self.make_engine()  # restart: nothing in memory
+        self.devops.stages[100] = self.stages()
+        self.cycle()
+        text = self.devops.comments[1][0]["text"]
+        self.assertEqual(self.devops.updates, [(1, comment["id"])])
+        self.assertIn("Application : <b>Inventaire</b>", text)
+        self.assertIn("✅ Contrôles avant déploiement", text)
+        self.assertIn(AGENT_MARK, text)
+
+    def test_estimate_from_earlier_runs(self):
+        done = Run(90, "deploy-x-t9-1", "completed", "succeeded", "", "2026-12-20T02:00:00Z", "2026-12-20T02:12:00Z")
+        self.devops.runs[90] = (1, done)
+        self.start()
+        self.assertIn("Temps restant estimé : environ 12 min", self.devops.comments[1][0]["text"])
+
+    def test_stages_unavailable_never_stop_the_deployment(self):
+        self.start()
+
+        def broken(run_id):
+            raise HttpError(500, "timeline down")
+
+        self.devops.get_stages = broken
+        self.devops.finish(100, front="http://20.1.2.3", api="http://20.1.2.3:8000")
+        self.cycle()
+        self.assertIn("agent:deployed", self.state(1))
+        self.assertIn("Déploiement terminé", self.devops.comment_texts(1)[-1])
