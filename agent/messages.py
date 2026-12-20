@@ -58,7 +58,15 @@ def _understood(ex: Extraction) -> str:
     )
 
 
-def missing_info(ex: Extraction, problems: list[Problem], ref: str) -> str:
+def _sources(sources: dict[str, str] | None, title: str) -> str:
+    """Where each value was read in the ticket (evidence for the requester)."""
+    if not sources:
+        return ""
+    items = "".join(f"<li>{label} : {escape(where, quote=False)}</li>" for label, where in sources.items())
+    return f"<b>{title}</b><ul>{items}</ul>"
+
+
+def missing_info(ex: Extraction, problems: list[Problem], ref: str, sources: dict[str, str] | None = None) -> str:
     items = "".join(f"<li>{p.message}</li>" for p in problems)
     blocked = (
         "Le service d'analyse a refusé le texte libre de ce ticket : je n'ai lu que les lignes de la forme "
@@ -70,6 +78,7 @@ def missing_info(ex: Extraction, problems: list[Problem], ref: str) -> str:
         "Bonjour, j'ai bien reçu votre demande de déploiement, mais je ne peux pas encore la traiter."
         f"<br><br><b>Ce que j'ai compris :</b>{_understood(ex)}"
         f"<b>Ce qu'il manque ou ce qui pose problème :</b><ul>{items}</ul>"
+        f"{_sources(sources, 'Où je l’ai lu dans votre ticket :')}"
         f"{blocked}"
         "Merci de compléter le ticket (description ou nouveau commentaire). "
         "Je reprendrai automatiquement dès votre réponse. <b>Rien n'a été déployé.</b>" + _footer(ref)
@@ -85,6 +94,7 @@ def deploy_started(
     previous_url: str = "",
     previous_id: int | None = None,
     progress: str = "",
+    sources: dict[str, str] | None = None,
 ) -> str:
     """The deployment comment. progress: the live checklist, edited in place
     by the agent while the pipeline runs (see progress())."""
@@ -102,6 +112,7 @@ def deploy_started(
         f"<li>Équipe : {escape(req.team)}</li>"
         "<li>Ressources : 1 VM Standard_D2als_v6 et son réseau (Terraform), configurée par Ansible</li>"
         "</ul>"
+        f"{_sources(sources, 'Lu dans votre ticket :')}"
         f"Suivi : {_link(run_url, f'pipeline run #{run_id}')}. "
         "Je publierai ici les adresses de l'application dès qu'elle aura passé ses vérifications."
         + progress

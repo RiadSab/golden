@@ -43,7 +43,7 @@ from .extract import Extractor
 from .httpclient import HttpClient, HttpError
 from .logs import log_decision
 from .ticket import Comment, Ticket, html_to_text, parse_ref
-from .validate import DeploymentRequest, Extraction, is_grounded, validate
+from .validate import DeploymentRequest, Extraction, evidence, is_grounded, validate
 
 log = logging.getLogger(__name__)
 
@@ -60,7 +60,16 @@ URL_RE = re.compile(r"^http://[A-Za-z0-9.-]+(:\d{1,5})?/?$")
 # Read back from our own deployment comment after a restart.
 _APP_LINE = re.compile(r"Application : (.+?) \(nom technique")
 _PREVIOUS_RUN = re.compile(r"tentative précédente a échoué \(run #(\d+)\)")
+_SOURCE_LINE = re.compile(r"(?m)^(Application|Région|Équipe) : (« .+)$")
 TYPICAL_DURATION_TTL = 600  # seconds between two estimates of a deployment's usual duration
+
+
+def _read_sources(text: str) -> dict[str, str] | None:
+    """The "Lu dans votre ticket" list of one of our deployment comments (plain text)."""
+    if "Lu dans votre ticket :" not in text:
+        return None
+    section = text.split("Lu dans votre ticket :", 1)[1].split("Suivi :", 1)[0]
+    return {m.group(1): m.group(2).strip() for m in _SOURCE_LINE.finditer(section)} or None
 
 
 class Context:
@@ -431,7 +440,7 @@ class Engine:
 
             if not self.set_state(t, "waiting-info", app=None, run=None, attempt=None):
                 return
-            self.comment(t, messages.missing_info(extraction, result.problems, ref))
+            self.comment(t, messages.missing_info(extraction, result.problems, ref, self._sources(t, extraction)))
             log_decision(
                 t.id,
                 "ask-missing-info",
@@ -485,7 +494,7 @@ class Engine:
                 log_decision(t.id, "queue-capacity-full", to="queued", slug=req.app_slug, active=active, **common)
             return
 
-        if not self.start_deploy(t, req, ref, attempt, previous):
+        if not self.start_deploy(t, req, ref, attempt, previous, self._sources(t, extraction)):
             return
         log_decision(
             t.id,
@@ -498,7 +507,15 @@ class Engine:
             **common,
         )
 
-    def start_deploy(self, t: Ticket, req: DeploymentRequest, ref: str, attempt: int, previous: Run | None) -> bool:
+    def start_deploy(
+        self,
+        t: Ticket,
+        req: DeploymentRequest,
+        ref: str,
+        attempt: int,
+        previous: Run | None,
+        sources: dict[str, str] | None = None,
+    ) -> bool:
         # Mark first, queue second: after a crash in between, the restart finds
         # the run by its name instead of queueing a second one. "after" records the
         # newest run that already exists, so an earlier attempt's finished run is
@@ -523,7 +540,15 @@ class Engine:
         before = (previous.web_url, previous.id) if previous else ("", None)
         checklist = messages.progress([], self._now(), remaining_min=self._typical_minutes())
         html = messages.deploy_started(
-            req, run.web_url, run.id, ref, attempt, previous_url=before[0], previous_id=before[1], progress=checklist
+            req,
+            run.web_url,
+            run.id,
+            ref,
+            attempt,
+            previous_url=before[0],
+            previous_id=before[1],
+            progress=checklist,
+            sources=sources,
         )
         comment_id = self.comment(t, html)
         if comment_id:
@@ -533,6 +558,7 @@ class Engine:
                 "ref": ref,
                 "attempt": attempt,
                 "previous": before,
+                "sources": sources,
                 "html": html,
             }
         return True
@@ -693,6 +719,7 @@ class Engine:
                     previous_url=url,
                     previous_id=previous_id,
                     progress=checklist,
+                    sources=entry.get("sources"),
                 )
                 if html != entry["html"]:
                     self.devops.update_comment(t.id, entry["comment"], html)
@@ -727,6 +754,7 @@ class Engine:
                 "ref": parse_ref(c.text),
                 "attempt": max(t.attempt, 1),
                 "previous": ("", int(previous.group(1)) if previous else None),
+                "sources": _read_sources(c.text),
                 "html": "",
             }
             self._progress[run.id] = entry
@@ -798,6 +826,20 @@ class Engine:
             return extraction
         log.info("ticket #%s: kept earlier %s", t.id, ", ".join(sorted(kept)))
         return dataclasses.replace(extraction, **kept, source=f"{extraction.source}+memory")
+
+    def _sources(self, t: Ticket, extraction: Extraction) -> dict[str, str]:
+        """Label -> where the value was read, for the values that were found."""
+        text = t.extraction_text()
+        found = {}
+        for label, value in (
+            ("Application", extraction.app_name),
+            ("Région", extraction.region),
+            ("Équipe", extraction.team),
+        ):
+            where = evidence(value, text)
+            if where:
+                found[label] = where
+        return found
 
     def _can_destroy(self, t: Ticket) -> bool:
         return bool(t.app_slug) and self.cfg.destroy_pipeline_id is not None

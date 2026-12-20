@@ -1,6 +1,15 @@
 import unittest
 
-from agent.validate import SLUG_RE, Extraction, is_grounded, normalize_region, normalize_team, slugify, validate
+from agent.validate import (
+    SLUG_RE,
+    Extraction,
+    evidence,
+    is_grounded,
+    normalize_region,
+    normalize_team,
+    slugify,
+    validate,
+)
 
 
 def check(app="Inventaire", region="Sweden Central", team="golden", **kw):
@@ -133,3 +142,27 @@ class ValidateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EvidenceTests(unittest.TestCase):
+    TEXT = (
+        "Titre : Déploiement\n\nBonjour,\nMerci de déployer l'application Inventaire Test.\n"
+        "Équipe : golden\n\nCommentaire 1 : Région : Sweden Central"
+    )
+
+    def test_line_and_part_of_the_ticket(self):
+        self.assertEqual(evidence("Sweden Central", self.TEXT), "« Région : Sweden Central » (commentaire 1)")
+        self.assertEqual(
+            evidence("Inventaire Test", self.TEXT), "« Merci de déployer l'application Inventaire Test. » (description)"
+        )
+        self.assertEqual(evidence("Déploiement", self.TEXT), "« Déploiement » (titre)")
+
+    def test_not_on_one_line(self):
+        self.assertIsNone(evidence("golden Sweden", self.TEXT))
+        self.assertIsNone(evidence(None, self.TEXT))
+
+    def test_long_line_is_cut_around_the_value(self):
+        line = "x " * 80 + "Inventaire Magasin" + " y" * 80
+        found = evidence("Inventaire Magasin", line)
+        self.assertIn("Inventaire Magasin", found)
+        self.assertLess(len(found), 120)

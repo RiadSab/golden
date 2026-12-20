@@ -11,7 +11,7 @@ from agent.devops import Run, Stage
 from agent.engine import HEALTH_GRACE_SECONDS, Engine, check_health
 from agent.extract import Extractor, LlmAnswerError, LlmError, LlmFilteredError
 from agent.httpclient import HttpClient, HttpError, Response
-from agent.ticket import AGENT_MARK
+from agent.ticket import AGENT_MARK, Comment, Ticket
 from agent.validate import Extraction
 
 from .fakes import AGENT_ID, FakeDevOps, FakeLlm, make_config
@@ -1037,6 +1037,19 @@ class ProgressTests(EngineTestCase):
         self.assertIn("agent:deployed", self.state(1))
         self.assertIn("Reçu de déploiement", self.devops.comment_texts(1)[-1])
 
+    def test_edits_keep_the_evidence_even_after_a_restart(self):
+        self.start()
+        self.devops.stages[100] = self.stages()
+        self.cycle()
+        self.assertIn("Lu dans votre ticket :", self.devops.comments[1][0]["text"])
+        self.engine = self.make_engine()  # restart
+        configure = Stage("Configure", "Configure (Ansible)", "inProgress", None, "2026-12-20T03:22:41Z", None, 3)
+        self.devops.stages[100] = self.stages(configure)
+        self.cycle()
+        text = self.devops.comments[1][0]["text"]
+        self.assertIn("⏳ Installation de l'application", text)
+        self.assertIn("Région : « Région : Sweden Central » (description)", text)
+
 
 class PauseFileTests(EngineTestCase):
     def setUp(self):
@@ -1149,3 +1162,26 @@ class WhyTests(EngineTestCase):
         self.cycle()
         self.assertIn("agent:deploying", self.state(1))
         self.assertFalse(any("Voici pourquoi" in c for c in self.devops.comment_texts(1)))
+
+
+class EvidenceInMessagesTests(EngineTestCase):
+    def test_question_and_deployment_show_where_values_were_read(self):
+        self.devops.add_ticket(1, "Déploiement", NO_REGION)
+        self.cycle()
+        question = self.devops.comment_texts(1)[0]
+        self.assertIn("Où je l’ai lu dans votre ticket :", question)
+        self.assertIn("Équipe : « Équipe : golden » (description)", question)
+        self.assertEqual(self.devops.items[1]["fields"].get("System.Tags", "").count("agent:waiting-info"), 1)
+
+        self.devops.human_comment(1, "Région : Sweden Central")
+        self.cycle()
+        started = self.devops.comment_texts(1)[-1]
+        self.assertIn("Lu dans votre ticket :", started)
+        self.assertIn("Région : « Région : Sweden Central » (commentaire 1)", started)
+
+    def test_earlier_understanding_still_reads_the_question(self):
+        self.devops.add_ticket(1, "Déploiement", NO_REGION)
+        self.cycle()
+        t = Ticket.from_api(self.devops.get_work_items([1])[0])
+        t.comments = [Comment.from_api(c, agent_ids={AGENT_ID}) for c in self.devops.get_comments(1)]
+        self.assertEqual(t.earlier_understanding(), {"app_name": "Inventaire", "team": "golden"})
