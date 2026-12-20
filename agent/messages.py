@@ -4,6 +4,7 @@ it answers, so the agent never answers the same content twice."""
 
 from __future__ import annotations
 
+from datetime import datetime
 from html import escape
 
 from .ticket import AGENT_MARK
@@ -61,7 +62,10 @@ def deploy_started(
     attempt: int = 1,
     previous_url: str = "",
     previous_id: int | None = None,
+    progress: str = "",
 ) -> str:
+    """The deployment comment. progress: the live checklist, edited in place
+    by the agent while the pipeline runs (see progress())."""
     intro = "Demande complète : déploiement lancé."
     if previous_id is not None:
         intro = (
@@ -77,24 +81,135 @@ def deploy_started(
         "<li>Ressources : 1 VM Standard_D2als_v6 et son réseau (Terraform), configurée par Ansible</li>"
         "</ul>"
         f"Suivi : {_link(run_url, f'pipeline run #{run_id}')}. "
-        "Je publierai ici les adresses de l'application dès qu'elle aura passé ses vérifications (15 à 20 minutes)."
+        "Je publierai ici les adresses de l'application dès qu'elle aura passé ses vérifications."
+        + progress
         + _footer(ref)
+    )
+
+
+# Stages of pipelines/deploy.yml, in order, as the requester reads them.
+STEPS = (
+    ("Validate", "Contrôles avant déploiement (tests, validation Terraform)"),
+    ("Infra", "Création de l'infrastructure Azure (Terraform)"),
+    ("Configure", "Installation de l'application sur la VM (Ansible)"),
+    ("Verify", "Tests de l'application (page d'accueil, /health, création et suppression d'un article)"),
+    ("Publish", "Publication des adresses par le pipeline"),
+)
+_CLEANUP = "Suppression de ce qui a été créé (après échec)"
+
+
+def _parse(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def minutes_between(start: str | None, end: str | datetime | None) -> float | None:
+    a = _parse(start)
+    b = end if isinstance(end, datetime) else _parse(end)
+    return None if a is None or b is None else max(0.0, (b - a).total_seconds() / 60)
+
+
+def fmt_minutes(value: float) -> str:
+    if value < 1:
+        return f"{max(1, round(value * 60))} s"
+    return f"{value:.1f}".replace(".", ",") + " min"
+
+
+def progress(stages: list, now: datetime, *, remaining_min: float | None, result: str | None = None) -> str:
+    """Live checklist of a deployment. stages: Stage objects of the run (may be
+    empty before it starts); result: the run's result once it is completed."""
+    by_name = {s.name: s for s in stages}
+    lines = ["✅ Demande comprise et validée"]
+    for name, label in STEPS:
+        stage = by_name.get(name)
+        if stage is None or not stage.start:
+            lines.append(f"⬜ {label}")
+        elif stage.state != "completed":
+            since = minutes_between(stage.start, now)
+            lines.append(f"⏳ {label} : en cours" + (f" depuis {fmt_minutes(since)}" if since is not None else ""))
+        elif stage.result in ("succeeded", "succeededWithIssues"):
+            took = minutes_between(stage.start, stage.finish)
+            lines.append(f"✅ {label}" + (f" : {fmt_minutes(took)}" if took is not None else ""))
+        elif stage.result == "skipped":
+            lines.append(f"⏭️ {label} : non exécutée")
+        else:
+            lines.append(f"❌ {label} : échec")
+    cleanup = by_name.get("Cleanup")
+    if cleanup is not None and cleanup.start:
+        done = cleanup.state == "completed"
+        lines.append(("✅ " if done and cleanup.result == "succeeded" else "⏳ ") + _CLEANUP)
+
+    if result is None:
+        if remaining_min is None:
+            status = "Un déploiement prend en général 10 à 15 minutes."
+        elif remaining_min < 1:
+            status = "Ce déploiement prend un peu plus longtemps que d'habitude."
+        else:
+            status = f"Temps restant estimé : environ {round(remaining_min)} min (d'après les derniers déploiements)."
+    elif result == "succeeded":
+        status = "Pipeline terminé : je vérifie moi-même l'application, puis je publie ses adresses ci-dessous."
+    else:
+        status = "Le pipeline n'a pas abouti : je vous explique la suite ci-dessous."
+    items = "".join(f"<li>{escape(line, quote=False)}</li>" for line in lines)
+    return f"<br><br><b>Avancement</b> (mis à jour automatiquement) :<ul>{items}</ul>{status}"
+
+
+def receipt(
+    run_url: str,
+    run_id: int,
+    ref: str | None,
+    *,
+    slug: str,
+    location: str,
+    stages: list,
+    ticket_created: str | None,
+    now: datetime,
+) -> str:
+    """Final message once the agent has seen the application answer: what was
+    deployed, how long it took against the 45 minute target, what was checked."""
+    rows = [
+        f"Application <code>{escape(slug)}</code> : 1 VM Standard_D2als_v6 et son réseau, "
+        f"région {region_label(location)}"
+    ]
+    total = minutes_between(ticket_created, now)
+    if total is not None:
+        verdict = "objectif tenu" if total <= 45 else "objectif dépassé"
+        rows.append(
+            f"Délai : adresses publiées {fmt_minutes(total)} après la création du ticket (objectif 45 min : {verdict})"
+        )
+    timed = []
+    for name, label in STEPS:
+        stage = next((s for s in stages if s.name == name), None)
+        took = minutes_between(stage.start, stage.finish) if stage else None
+        if took is not None:
+            timed.append(f"{label.split(' (')[0]} {fmt_minutes(took)}")
+    if timed:
+        rows.append("Durée des étapes : " + " · ".join(escape(t, quote=False) for t in timed))
+    passed = {s.name for s in stages if s.result in ("succeeded", "succeededWithIssues")}
+    checks = []
+    if "Validate" in passed:
+        checks.append("tests unitaires du backend et validation Terraform")
+    if "Verify" in passed:
+        checks.append("page d'accueil, <code>/health</code> et création/lecture/suppression d'un article (pipeline)")
+    checks.append("page d'accueil et <code>/health</code> revérifiés par l'agent juste avant cette publication")
+    rows.append("Contrôles réussis : " + " ; ".join(checks))
+    items = "".join(f"<li>{row}</li>" for row in rows)
+    return (
+        "Déploiement terminé. J'ai vérifié moi-même que l'application répond (page d'accueil, et "
+        "<code>/health</code> : status ok, database ok). "
+        f"Détails : {_link(run_url, f'pipeline run #{run_id}')}."
+        f"<br><br><b>Reçu de déploiement</b><ul>{items}</ul>"
+        "Pour supprimer l'application et libérer ses ressources, il suffit de fermer ce ticket." + _footer(ref)
     )
 
 
 def urls(front_url: str, api_url: str) -> str:
     """Exactly the two lines required, one per line, nothing else."""
     return f"<pre>\nFRONT_URL={escape(front_url)}\nAPI_URL={escape(api_url)}\n</pre>"
-
-
-def deployed(run_url: str, run_id: int, ref: str | None) -> str:
-    """Posted only once the agent itself has seen the application answer."""
-    return (
-        "Déploiement terminé. J'ai vérifié moi-même que l'application répond (page d'accueil, et "
-        "<code>/health</code> : status ok, database ok). "
-        f"Détails : {_link(run_url, f'pipeline run #{run_id}')}."
-        "<br>Pour supprimer l'application et libérer ses ressources, il suffit de fermer ce ticket." + _footer(ref)
-    )
 
 
 def duplicate(app_name: str, other_id: int, other_url: str, ref: str) -> str:

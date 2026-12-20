@@ -120,6 +120,12 @@ def html_to_text(html: str | None) -> str:
     return _normalize_lines("\n".join(raw_lines))
 
 
+def parse_ref(text: str) -> str | None:
+    """The ticket-content reference ("réf. <hash>") one of our comments answers."""
+    m = _REF.search(text)
+    return m.group(1) if m else None
+
+
 @dataclass
 class Comment:
     id: int
@@ -334,9 +340,9 @@ class Ticket:
 
     def last_agent_fingerprint(self) -> str | None:
         for comment in reversed(self.agent_comments):
-            m = _REF.search(comment.text)
-            if m:
-                return m.group(1)
+            ref = parse_ref(comment.text)
+            if ref:
+                return ref
         return None
 
     def published_urls(self) -> tuple[str, str] | None:

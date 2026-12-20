@@ -30,8 +30,10 @@ from __future__ import annotations
 import dataclasses
 import logging
 import re
+import statistics
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
 
 from . import messages
 from .config import Config
@@ -39,7 +41,7 @@ from .devops import DevOpsClient, Run, build_holders_wiql, build_wiql
 from .extract import Extractor
 from .httpclient import HttpClient, HttpError
 from .logs import log_decision
-from .ticket import Comment, Ticket, html_to_text
+from .ticket import Comment, Ticket, html_to_text, parse_ref
 from .validate import DeploymentRequest, Extraction, is_grounded, validate
 
 log = logging.getLogger(__name__)
@@ -52,6 +54,10 @@ MAX_DESTROY_ATTEMPTS = 3
 # treating the deployment as failed. URLs are never published before they answer.
 HEALTH_GRACE_SECONDS = 300
 URL_RE = re.compile(r"^http://[A-Za-z0-9.-]+(:\d{1,5})?/?$")
+# Read back from our own deployment comment after a restart.
+_APP_LINE = re.compile(r"Application : (.+?) \(nom technique")
+_PREVIOUS_RUN = re.compile(r"tentative précédente a échoué \(run #(\d+)\)")
+TYPICAL_DURATION_TTL = 600  # seconds between two estimates of a deployment's usual duration
 
 
 class Context:
@@ -130,6 +136,7 @@ class Engine:
         extractor: Extractor,
         health: Callable[[str], bool] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self.cfg = cfg
         self.devops = devops
@@ -140,6 +147,10 @@ class Engine:
         self.holders_wiql = build_holders_wiql(ACTIVE_STATES)
         self._closed = {s.lower() for s in cfg.closed_states}
         self._clock = clock
+        self._now = now
+        # Live progress comment of each running deployment: run id -> what it shows.
+        self._progress: dict[int, dict] = {}
+        self._typical: tuple[float, float | None] | None = None  # (computed at, minutes)
         # (rev, comment count) of tickets in a stable state: skipped until they change.
         self._seen: dict[int, tuple[int, int]] = {}
         self._queued_seen: dict[int, tuple[int, int]] = {}
@@ -376,18 +387,21 @@ class Engine:
         if run.id < 0:  # dry run
             return True
         self.set_state(t, "deploying", run=run.id)
-        self.comment(
-            t,
-            messages.deploy_started(
-                req,
-                run.web_url,
-                run.id,
-                ref,
-                attempt,
-                previous_url=previous.web_url if previous else "",
-                previous_id=previous.id if previous else None,
-            ),
+        before = (previous.web_url, previous.id) if previous else ("", None)
+        checklist = messages.progress([], self._now(), remaining_min=self._typical_minutes())
+        html = messages.deploy_started(
+            req, run.web_url, run.id, ref, attempt, previous_url=before[0], previous_id=before[1], progress=checklist
         )
+        comment_id = self.comment(t, html)
+        if comment_id:
+            self._progress[run.id] = {
+                "comment": comment_id,
+                "req": req,
+                "ref": ref,
+                "attempt": attempt,
+                "previous": before,
+                "html": html,
+            }
         return True
 
     def _handle_failed_deploy(self, t: Ticket, ctx: Context, run: Run, *, allow_retry: bool, why: str = "") -> None:
@@ -436,6 +450,7 @@ class Engine:
             run_id = found.id
 
         run = self.devops.get_run(self.cfg.deploy_pipeline_id, run_id)
+        stages = self._show_progress(t, run)
         if not run.completed:
             return  # also when closed: canceling the run would skip its Cleanup stage
 
@@ -499,9 +514,108 @@ class Engine:
             return
         self._unhealthy_since.pop(key, None)
         self.comment(t, messages.urls(front, api))
-        self.comment(t, messages.deployed(run.web_url, run.id, t.last_agent_fingerprint()))
+        self.comment(
+            t,
+            messages.receipt(
+                run.web_url,
+                run.id,
+                t.last_agent_fingerprint(),
+                slug=t.app_slug or "",
+                location=self.cfg.azure_location,
+                stages=stages,
+                ticket_created=t.fields.get("System.CreatedDate"),
+                now=self._now(),
+            ),
+        )
         if self.set_state(t, "deployed"):
             log_decision(t.id, "publish-urls", to="deployed", slug=t.app_slug, run=run.id)
+
+    def _show_progress(self, t: Ticket, run: Run) -> list:
+        """Edit the deployment comment with the run's stages; returns the stages.
+        Only a display: a failure here never stops or fails the deployment."""
+        try:
+            stages = self.devops.get_stages(run.id)
+        except (HttpError, OSError) as exc:
+            log.info("stages of run %s unavailable: %s", run.id, exc)
+            return []
+        try:
+            entry = self._progress.get(run.id) or self._recover_progress(t, run)
+            if entry is not None:
+                now = self._now()
+                remaining = None
+                if not run.completed:
+                    typical, elapsed = self._typical_minutes(), messages.minutes_between(run.created, now)
+                    if typical is not None and elapsed is not None:
+                        remaining = typical - elapsed
+                checklist = messages.progress(
+                    stages, now, remaining_min=remaining, result=run.result if run.completed else None
+                )
+                url, previous_id = entry["previous"]
+                html = messages.deploy_started(
+                    entry["req"],
+                    run.web_url,
+                    run.id,
+                    entry["ref"],
+                    entry["attempt"],
+                    previous_url=url,
+                    previous_id=previous_id,
+                    progress=checklist,
+                )
+                if html != entry["html"]:
+                    self.devops.update_comment(t.id, entry["comment"], html)
+                    entry["html"] = html
+                    if not self.devops.dry_run:
+                        t.rev_dirty = True
+        except (HttpError, OSError) as exc:
+            log.warning("progress of run %s on ticket #%s not updated: %s", run.id, t.id, exc)
+        if run.completed:
+            self._progress.pop(run.id, None)
+        return stages
+
+    def _recover_progress(self, t: Ticket, run: Run) -> dict | None:
+        """After a restart: find our deployment comment for this run and what it said."""
+        self.load_comments(t)
+        marker = f"pipeline run #{run.id}"
+        for c in reversed(t.agent_comments):
+            if not c.id or marker not in c.text:
+                continue
+            if "déploiement lancé" not in c.text and "Nouvelle tentative" not in c.text:
+                continue
+            app = _APP_LINE.search(c.text)
+            previous = _PREVIOUS_RUN.search(c.text)
+            entry = {
+                "comment": c.id,
+                "req": DeploymentRequest(
+                    app_name=app.group(1).strip() if app else (t.app_slug or ""),
+                    app_slug=t.app_slug or "",
+                    location=self.cfg.azure_location,
+                    team=self.cfg.team_name,
+                ),
+                "ref": parse_ref(c.text),
+                "attempt": max(t.attempt, 1),
+                "previous": ("", int(previous.group(1)) if previous else None),
+                "html": "",
+            }
+            self._progress[run.id] = entry
+            return entry
+        return None
+
+    def _typical_minutes(self) -> float | None:
+        """Median duration of the last successful deployments (None without history)."""
+        if self._typical and self._clock() - self._typical[0] < TYPICAL_DURATION_TTL:
+            return self._typical[1]
+        value = None
+        try:
+            done = [
+                r for r in self.devops.list_runs(self.cfg.deploy_pipeline_id) if r.result == "succeeded" and r.finished
+            ]
+            durations = [messages.minutes_between(r.created, r.finished) for r in sorted(done, key=lambda r: r.id)[-5:]]
+            durations = [d for d in durations if d]
+            value = statistics.median(durations) if durations else None
+        except (HttpError, OSError) as exc:
+            log.info("usual deployment duration unavailable: %s", exc)
+        self._typical = (self._clock(), value)
+        return value
 
     def _still_requested(self, t: Ticket) -> bool | None:
         """Whether the ticket still asks for the app being deployed (it may have been
@@ -685,13 +799,14 @@ class Engine:
             agent_ids = {self.devops.identity_id(), *self.cfg.agent_identity_ids}
             t.comments = [Comment.from_api(c, agent_ids=agent_ids) for c in self.devops.get_comments(t.id)]
 
-    def comment(self, t: Ticket, html: str) -> None:
-        self.devops.add_comment(t.id, html)
+    def comment(self, t: Ticket, html: str) -> int | None:
+        comment_id = self.devops.add_comment(t.id, html)
         if not self.devops.dry_run:
             t.rev_dirty = True
         if t.comments is None:
             t.comments = []
-        t.comments.append(Comment(id=0, text=html_to_text(html), created=""))
+        t.comments.append(Comment(id=comment_id or 0, text=html_to_text(html), created=""))
+        return comment_id
 
     def _ignored(self, t: Ticket) -> bool:
         return bool(self.cfg.ignore_tag) and any(tag.lower() == self.cfg.ignore_tag.lower() for tag in t.tags)
