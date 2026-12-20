@@ -1,0 +1,63 @@
+# Runs on pushes to main. To gate pull requests, add it as a build validation
+# branch policy on main (Azure Repos ignores `pr:`).
+trigger:
+  branches:
+    include:
+      - main
+
+pool:
+  name: pool-equipe-golden
+
+stages:
+  - stage: CI
+    jobs:
+      - job: python
+        displayName: Agent and backend tests
+        steps:
+          - template: templates/setup.yml
+
+          - bash: python3 -m unittest discover -s agent/tests -t . -v
+            displayName: Agent unit tests (standard library only)
+
+          - bash: python3 -m unittest discover -s tools/tests -t . -v
+            displayName: Tools unit tests
+
+          - bash: |
+              set -euo pipefail
+              python3 -m venv "$(Agent.TempDirectory)/venv-backend"
+              . "$(Agent.TempDirectory)/venv-backend/bin/activate"
+              pip install --quiet --disable-pip-version-check -r backend/requirements-dev.txt
+              cd backend && python -m pytest -q
+            displayName: Backend unit tests
+
+      - job: iac
+        displayName: Terraform and Ansible checks
+        steps:
+          - template: templates/setup.yml
+
+          - bash: terraform fmt -check -recursive -diff infra
+            displayName: terraform fmt
+
+          - bash: |
+              set -euo pipefail
+              for dir in infra/bootstrap infra/app; do
+                echo "== $dir"
+                (cd "$dir" && terraform init -input=false -backend=false > /dev/null && terraform validate)
+              done
+            displayName: terraform validate
+
+          - bash: |
+              set -euo pipefail
+              printf '[app]\nlocalhost\n' > "$(Agent.TempDirectory)/inventory.ini"
+              ansible-playbook --syntax-check -i "$(Agent.TempDirectory)/inventory.ini" ansible/site.yml
+            displayName: ansible-playbook --syntax-check
+            env:
+              ANSIBLE_CONFIG: $(Build.SourcesDirectory)/ansible/ansible.cfg
+
+          - bash: |
+              if command -v ansible-lint > /dev/null; then
+                cd ansible && ansible-lint site.yml
+              else
+                echo "##vso[task.logissue type=warning]ansible-lint not installed on the agent, skipped"
+              fi
+            displayName: ansible-lint (if installed)
