@@ -163,3 +163,51 @@ class ClientTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StageTests(unittest.TestCase):
+    def test_stages_in_pipeline_order_without_jobs_or_tasks(self):
+        timeline = {
+            "records": [
+                {
+                    "type": "Stage",
+                    "identifier": "Infra",
+                    "name": "Infra (Terraform)",
+                    "state": "inProgress",
+                    "result": None,
+                    "startTime": "2026-12-20T03:21:04Z",
+                    "finishTime": None,
+                    "order": 2,
+                },
+                {"type": "Job", "identifier": "apply", "name": "terraform apply", "order": 1},
+                {
+                    "type": "Stage",
+                    "identifier": "Validate",
+                    "name": "Validate",
+                    "state": "completed",
+                    "result": "succeeded",
+                    "startTime": "2026-12-20T03:20:16Z",
+                    "finishTime": "2026-12-20T03:20:57Z",
+                    "order": 1,
+                },
+                {
+                    "type": "Stage",
+                    "identifier": "Cleanup",
+                    "name": "Cleanup after failure",
+                    "state": "pending",
+                    "result": None,
+                    "order": 6,
+                },
+            ]
+        }
+        devops, rec = client((200, timeline))
+        stages = devops.get_stages(180)
+        self.assertIn("/_apis/build/builds/180/timeline", rec.requests[0].full_url)
+        self.assertEqual([s.name for s in stages], ["Validate", "Infra", "Cleanup"])
+        self.assertEqual(stages[1].label, "Infra (Terraform)")
+        self.assertEqual(stages[1].state, "inProgress")
+        self.assertIsNone(stages[2].start)
+
+    def test_run_without_timeline_yet(self):
+        devops, _ = client((200, {"records": None}))
+        self.assertEqual(devops.get_stages(5), [])

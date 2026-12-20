@@ -36,6 +36,19 @@ class Run:
         return self.state == "completed"
 
 
+@dataclass
+class Stage:
+    """One stage of a pipeline run, from the build timeline."""
+
+    name: str  # identifier in the YAML (Validate, Infra...)
+    label: str  # displayName
+    state: str  # pending | inProgress | completed
+    result: str | None  # succeeded | failed | skipped | canceled | None while running
+    start: str | None  # ISO times, None until the stage starts / ends
+    finish: str | None
+    order: int = 0
+
+
 def _quote_wiql(value: str) -> str:
     return value.replace("'", "''")
 
@@ -181,6 +194,24 @@ class DevOpsClient:
 
     def get_run(self, pipeline_id: int, run_id: int) -> Run:
         return self._run(self._get(f"{self._base}/_apis/pipelines/{pipeline_id}/runs/{run_id}?{API}"))
+
+    def get_stages(self, run_id: int) -> list[Stage]:
+        """Stages of a run in pipeline order (a run id is also its build id)."""
+        data = self._get(f"{self._base}/_apis/build/builds/{run_id}/timeline?{API}")
+        stages = [
+            Stage(
+                name=r.get("identifier") or r.get("name", ""),
+                label=r.get("name", ""),
+                state=r.get("state", "pending"),
+                result=r.get("result"),
+                start=r.get("startTime"),
+                finish=r.get("finishTime"),
+                order=int(r.get("order") or 0),
+            )
+            for r in (data or {}).get("records") or []
+            if r.get("type") == "Stage"
+        ]
+        return sorted(stages, key=lambda s: s.order)
 
     def list_runs(self, pipeline_id: int) -> list[Run]:
         data = self._get(f"{self._base}/_apis/pipelines/{pipeline_id}/runs?{API}")
