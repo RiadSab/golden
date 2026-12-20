@@ -1,0 +1,29 @@
+# Data sources, created at start-up. $ARM_* come from the container's environment
+# (docker-compose.yml), never from this file.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://127.0.0.1:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 30s
+
+  # Platform metrics Azure keeps for every VM (CPU, memory, network): nothing to install on the VMs.
+  - name: Azure Monitor
+    uid: azure-monitor
+    type: grafana-azure-monitor-datasource
+    access: proxy
+    editable: false
+    jsonData:
+      azureAuthType: clientsecret
+      cloudName: azuremonitor
+      tenantId: $ARM_TENANT_ID
+      clientId: $ARM_CLIENT_ID
+      subscriptionId: $ARM_SUBSCRIPTION_ID
+    secureJsonData:
+      clientSecret: $ARM_CLIENT_SECRET

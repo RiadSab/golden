@@ -1,0 +1,99 @@
+# Live monitoring on the runner laptop: are the apps up, how busy are their VMs.
+# Prometheus, the blackbox exporter and Grafana listen on 127.0.0.1 only.
+#
+# From the repository root:
+#   docker compose -f monitoring/docker-compose.yml --env-file .env up -d
+#   then open http://127.0.0.1:3000 (user admin, password GRAFANA_ADMIN_PASSWORD)
+#
+# Only the variables named below are taken from .env, and each one goes only to
+# the container that needs it: AZDO_* to `targets`, ARM_* and the Grafana
+# password to `grafana`. Nothing else in .env (LLM key, ...) reaches a container.
+name: golden-monitoring
+
+x-defaults: &defaults
+  restart: unless-stopped
+  security_opt: ["no-new-privileges:true"]
+  cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+
+services:
+  # Writes the list of deployed apps (file_sd) every 30 s. Read-only on Azure DevOps.
+  targets:
+    <<: *defaults
+    image: python:3.12.16-slim@sha256:d348349087e79cfc52b4a3eda389c62ff9cee8f71f01cafb9e0f4e3e7eb70c14
+    working_dir: /app
+    command: ["python", "-m", "tools.monitor_targets", "--watch", "30", "--out", "/targets/apps.json"]
+    read_only: true
+    environment:
+      AZDO_ORG_URL: ${AZDO_ORG_URL:-}
+      AZDO_PROJECT: ${AZDO_PROJECT:-}
+      AZDO_PAT: ${AZDO_PAT:-}
+      AGENT_IDENTITY_IDS: ${AGENT_IDENTITY_IDS:-}
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUNBUFFERED: "1"
+    volumes:
+      - ../agent:/app/agent:ro
+      - ../tools:/app/tools:ro
+      - targets:/targets
+
+  prometheus:
+    <<: *defaults
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    network_mode: host
+    read_only: true
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.listen-address=127.0.0.1:9090
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - targets:/etc/prometheus/targets:ro
+      - prometheus-data:/prometheus
+
+  # Probes FRONT_URL and API_URL/health of each app from outside, like a user would.
+  blackbox:
+    <<: *defaults
+    image: prom/blackbox-exporter:v0.30.0@sha256:a4b19cef2800d1ab47dd77f7feb9cd9295d45419b0354339f45c912358b5286e
+    network_mode: host
+    read_only: true
+    command:
+      - --config.file=/etc/blackbox/blackbox.yml
+      - --web.listen-address=127.0.0.1:9115
+    volumes:
+      - ./blackbox/blackbox.yml:/etc/blackbox/blackbox.yml:ro
+
+  grafana:
+    <<: *defaults
+    image: grafana/grafana:13.3.3@sha256:0446304a3080a17bd1a795e37471547791d04ca3a72f40279013202e04a61e64
+    network_mode: host
+    environment:
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_SERVER_HTTP_PORT: ${GRAFANA_PORT:-3000}
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?set GRAFANA_ADMIN_PASSWORD in .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/golden-overview.json
+      # No calls home: no usage reporting, update checks, news feed or plugin downloads.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      # Azure Monitor data source (VM CPU, memory, network): the team's App Registration.
+      ARM_TENANT_ID: ${ARM_TENANT_ID:-}
+      ARM_CLIENT_ID: ${ARM_CLIENT_ID:-}
+      ARM_CLIENT_SECRET: ${ARM_CLIENT_SECRET:-}
+      ARM_SUBSCRIPTION_ID: ${ARM_SUBSCRIPTION_ID:-}
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+
+volumes:
+  targets:
+  prometheus-data:
+  grafana-data:

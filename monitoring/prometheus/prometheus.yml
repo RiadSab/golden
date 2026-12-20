@@ -1,0 +1,54 @@
+# Prometheus for the Golden runner laptop. Listens on 127.0.0.1:9090 only.
+# Apps to probe come from /etc/prometheus/targets/apps.json, written by
+# tools/monitor_targets.py (one entry per ticket tagged agent:deployed).
+global:
+  scrape_interval: 30s
+  scrape_timeout: 15s
+  evaluation_interval: 30s
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ["127.0.0.1:9090"]
+
+  - job_name: blackbox
+    static_configs:
+      - targets: ["127.0.0.1:9115"]
+
+  # Front page of each deployed app: HTTP 2xx and an HTML page.
+  - job_name: app-front
+    metrics_path: /probe
+    params:
+      module: [http_front]
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets/*.json"]
+        refresh_interval: 30s
+    relabel_configs:
+      - source_labels: [front_url]
+        target_label: __param_target
+      - source_labels: [front_url]
+        target_label: instance
+      - target_label: probe
+        replacement: front
+      - target_label: __address__
+        replacement: 127.0.0.1:9115
+
+  # API of each deployed app: /health must say the database is ok.
+  - job_name: app-api
+    metrics_path: /probe
+    params:
+      module: [http_api_health]
+    file_sd_configs:
+      - files: ["/etc/prometheus/targets/*.json"]
+        refresh_interval: 30s
+    relabel_configs:
+      - source_labels: [api_url]
+        regex: "(.*?)/*"
+        replacement: "${1}/health"
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: probe
+        replacement: api
+      - target_label: __address__
+        replacement: 127.0.0.1:9115

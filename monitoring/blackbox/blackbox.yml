@@ -1,0 +1,19 @@
+# Blackbox exporter modules used by prometheus.yml. Listens on 127.0.0.1:9115 only.
+modules:
+  # FRONT_URL: the Nginx front must answer 2xx with an HTML page.
+  http_front:
+    prober: http
+    timeout: 10s
+    http:
+      preferred_ip_protocol: ip4
+      fail_if_body_not_matches_regexp:
+        - "(?i)<html"
+
+  # API_URL/health: 2xx and {"database": "ok"} (the API answers 503 when PostgreSQL is down).
+  http_api_health:
+    prober: http
+    timeout: 10s
+    http:
+      preferred_ip_protocol: ip4
+      fail_if_body_not_matches_regexp:
+        - '"database"\s*:\s*"ok"'
