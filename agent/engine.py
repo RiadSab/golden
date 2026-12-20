@@ -28,6 +28,7 @@ including tickets that left the agent's query (ignore tag added, moved, retyped)
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 import re
 import statistics
@@ -163,6 +164,7 @@ class Engine:
         self._paused = False
         self._human_tickets: set[int] = set()  # tagged pause-agent when last seen
         self._pause_seen: dict[int, tuple[int, int]] = {}
+        self._why_seen: dict[int, int] = {}  # ticket -> comment count when last checked
 
     def _check_urls_health(self, front_url: str, api_url: str) -> bool:
         if self._custom_health is not None:
@@ -214,6 +216,9 @@ class Engine:
         key = (t.rev, t.comment_count)
         if self._handed_to_human(t, key):
             return
+        if t.comment_count and self._why_seen.get(t.id) != t.comment_count:
+            self._answer_why(t, ctx)
+            self._why_seen[t.id] = t.comment_count
         state = t.agent_state
         closed = ctx.is_closed(t)
 
@@ -288,6 +293,91 @@ class Engine:
         self._human_tickets.add(t.id)
         self._pause_seen[t.id] = key
         return True
+
+    def _answer_why(self, t: Ticket, ctx: Context) -> None:
+        """Answer every "pourquoi ?" not answered yet, in one comment."""
+        self.load_comments(t)
+        answered = {
+            int(n)
+            for c in t.agent_comments
+            if messages.ANSWERED_QUESTIONS in c.text
+            for n in re.findall(r"\d+", c.text.split(messages.ANSWERED_QUESTIONS, 1)[1].split(")", 1)[0])
+        }
+        pending = [c.id for c in t.why_questions if c.id and c.id not in answered]
+        if not pending:
+            return
+        self.comment(t, messages.why(self._explain(t, ctx), pending))
+        log_decision(t.id, "explain", state=t.agent_state, questions=pending)
+
+    def _last_decision(self, ticket_id: int) -> dict | None:
+        path = self.cfg.data_dir / "decisions.jsonl"
+        if not path.exists():
+            return None
+        last = None
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict) and entry.get("ticket") == ticket_id:
+                last = entry
+        return last
+
+    def _explain(self, t: Ticket, ctx: Context) -> list[str]:
+        state, last = t.agent_state, self._last_decision(t.id)
+        detail = last or {}
+        lines = []
+        if state is None:
+            lines.append("Je n'ai encore pris aucune décision sur ce ticket : il sera lu au prochain passage.")
+        elif state == "waiting-info":
+            fields = {"app_name": "le nom de l'application", "region": "la région", "team": "l'équipe"}
+            problems = [fields.get(p.split(":")[0], p) for p in detail.get("problems", [])]
+            missing = ", ".join(problems) if problems else "une information"
+            lines.append(f"J'attends {missing} : sans cela je ne déploie rien.")
+            for field, value in t.earlier_understanding().items():
+                lines.append(f"Déjà compris : {fields.get(field, field)} = {value}")
+        elif state == "waiting-llm":
+            lines.append("Le service d'analyse IA ne répond pas ; je réessaie automatiquement toutes les 30 secondes.")
+        elif state == "queued":
+            if detail.get("decision") in ("wait-for-duplicate", "wait-for-decommission") and detail.get("of"):
+                lines.append(
+                    f"La même application est déjà traitée par le ticket #{detail['of']} : j'attends son issue."
+                )
+            else:
+                holders = sorted(x.id for x in ctx._everyone() if x.id != t.id and x.agent_state in ACTIVE_STATES)
+                who = ", ".join(f"#{i}" for i in holders) or "d'autres tickets"
+                lines.append(
+                    f"Les {self.cfg.max_apps} emplacements autorisés (quota de 4 vCPU, soit 2 VM) sont occupés "
+                    f"par {who}. Le déploiement démarrera seul dès qu'un de ces tickets sera fermé."
+                )
+        elif state == "deploying":
+            lines.append(
+                f"Déploiement en cours : run #{t.run_id}, tentative {max(t.attempt, 1)} sur {MAX_DEPLOY_ATTEMPTS}."
+            )
+        elif state == "deployed":
+            lines.append(
+                f"L'application est déployée (run #{t.run_id}) et a passé mes vérifications. "
+                "Fermez le ticket pour la supprimer."
+            )
+        elif state == "duplicate":
+            lines.append(
+                "Cette application existe déjà pour un autre ticket : je vous ai donné ses adresses "
+                "plutôt que de créer une deuxième VM."
+            )
+        elif state == "failed":
+            lines.append(
+                "Le déploiement a échoué après toutes les tentatives et ce qui avait été créé a été supprimé. "
+                "Modifiez le ticket pour relancer."
+            )
+        elif state in ("decommissioning", "decommissioned"):
+            lines.append(
+                "Le ticket a été fermé (ou la demande a changé) : l'application est supprimée pour libérer sa place."
+            )
+        elif state == "cleanup-failed":
+            lines.append("La suppression a échoué plusieurs fois : un humain de l'équipe doit intervenir.")
+        if last:
+            lines.append(f"Dernière décision enregistrée : {last.get('decision')} ({last.get('ts', '')}).")
+        return lines
 
     def _still_waiting(self, t: Ticket, ctx: Context) -> bool:
         slug = t.app_slug

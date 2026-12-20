@@ -1,5 +1,6 @@
 """Scenario tests of the decision engine (S1-S11 of the problem statement)."""
 
+import json
 import tempfile
 import unittest
 from datetime import UTC, datetime
@@ -1104,3 +1105,47 @@ class HumanTakeoverTests(EngineTestCase):
         self.devops.add_ticket(1, "Déploiement", NO_REGION)
         self.cycle()
         self.assertIn("ajouter l'étiquette « pause-agent »", self.devops.comment_texts(1)[0])
+
+
+class WhyTests(EngineTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        super().setUp()
+
+    def make_engine(self, extractor=None, **cfg):
+        return super().make_engine(extractor, data_dir=Path(self.tmp.name), **cfg)
+
+    def log(self, **entry):
+        with open(Path(self.tmp.name) / "decisions.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": "2026-12-20T03:17:38+00:00", **entry}) + "\n")
+
+    def test_question_is_answered_once_and_never_reopens_the_request(self):
+        self.devops.add_ticket(1, "Déploiement", NO_REGION)
+        self.cycle()
+        self.log(ticket=1, decision="ask-missing-info", problems=["region:missing"])
+        self.devops.human_comment(1, "Pourquoi ?")
+        self.cycle(3)
+        comments = self.devops.comment_texts(1)
+        self.assertEqual(len(comments), 3, "question, why, answer: no second question")
+        self.assertIn("J'attends la région", comments[2])
+        self.assertIn("Déjà compris : le nom de l'application = Inventaire", comments[2])
+        self.assertIn("l'IA ne fait que lire le ticket", comments[2])
+        self.assertIn("agent:waiting-info", self.state(1))
+
+    def test_queued_ticket_names_who_holds_the_slots(self):
+        self.deploy_new_ticket(1)
+        self.deploy_new_ticket(2, app="Stock")
+        self.devops.add_ticket(3, "Déploiement", COMPLETE.replace("Inventaire", "Caisse"))
+        self.cycle()
+        self.devops.human_comment(3, "why?")
+        self.cycle()
+        self.assertIn("occupés par #1, #2", self.devops.comment_texts(3)[-1])
+
+    def test_other_comments_are_not_questions(self):
+        self.devops.add_ticket(1, "Déploiement", NO_REGION)
+        self.cycle()
+        self.devops.human_comment(1, "Région : Sweden Central<br>Pourquoi pas plus tôt ?")
+        self.cycle()
+        self.assertIn("agent:deploying", self.state(1))
+        self.assertFalse(any("Voici pourquoi" in c for c in self.devops.comment_texts(1)))

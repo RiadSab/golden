@@ -340,3 +340,20 @@ def decommission_failed(slug: str, run_url: str, run_id: int, ref: str) -> str:
         "Ses ressources Azure existent peut-être encore : elles restent comptées dans le quota de 2 VM. "
         "L'équipe golden doit intervenir ; un commentaire sur ce ticket relancera la suppression." + _footer(ref)
     )
+
+
+ANSWERED_QUESTIONS = "réponse aux questions n°"
+
+
+def why(lines: list[str], question_ids: list[int]) -> str:
+    """Answer to "pourquoi ?": the current situation and how the agent decides.
+    Built from the ticket's state and the decision log, never by the LLM."""
+    items = "".join(f"<li>{escape(line, quote=False)}</li>" for line in lines)
+    ids = ", ".join(str(i) for i in question_ids)
+    return (
+        f"Voici pourquoi ce ticket en est là ({ANSWERED_QUESTIONS}{ids}) :<ul>{items}</ul>"
+        "Comment je décide : l'IA ne fait que lire le ticket (nom de l'application, région, équipe). "
+        "Les décisions viennent de règles écrites dans mon code : région = celle de notre groupe de ressources, "
+        "équipe golden, 2 applications au maximum en même temps (quota de 4 vCPU). "
+        "Chaque décision est enregistrée avec son heure et sa raison." + _footer(None)
+    )
