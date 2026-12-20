@@ -19,7 +19,7 @@ If information is missing, it deploys nothing and asks for it, then resumes on i
 | `infra/app/` | root config, one state per app (`apps/<slug>.tfstate`) |
 | `ansible/` | PostgreSQL, API (systemd), front + Nginx |
 | `pipelines/` | `deploy.yml`, `destroy.yml`, `ci.yml`, `hello.yml` |
-| `tools/` | agent service install, Terraform → Ansible bridge, LLM evaluation |
+| `tools/` | agent service install, Terraform → Ansible bridge, LLM evaluation, ticket timeline (`python3 -m tools.timeline --serve 8765`) |
 
 - Dev environment: `uv sync` (Python 3.12, locked in `uv.lock`), then `uv run pytest` for all tests.
   Without uv, the agent tests still run with `python3 -m unittest discover -s agent/tests -t .`
