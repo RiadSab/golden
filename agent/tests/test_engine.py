@@ -950,6 +950,16 @@ class AuditRegressionTests(EngineTestCase):
         self.finish_cleanup(1)
         self.assertIn("agent:decommissioned", self.state(1))
 
+    def test_ticket_closed_during_deploy_without_destroy_pipeline_gets_no_urls(self):
+        self.engine = self.make_engine(destroy_pipeline_id=None)
+        self.devops.add_ticket(1, "Déploiement", COMPLETE)
+        self.cycle()
+        self.devops.set_state(1, "Closed")
+        self.devops.finish(100)
+        self.cycle()
+        self.assertFalse(self.urls_posted(1))
+        self.assertIn("agent:cleanup-failed", self.state(1))
+
     def test_correction_during_deployment_replaces_the_app(self):
         self.devops.add_ticket(1, "Déploiement", COMPLETE)
         self.cycle()

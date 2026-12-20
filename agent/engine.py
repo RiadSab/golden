@@ -626,7 +626,16 @@ class Engine:
             if self._can_destroy(t):
                 if self.decommission(t):
                     log_decision(t.id, "closed-during-deploy", to="decommissioning", slug=t.app_slug, run=run.id)
-                return
+            else:
+                log.warning(
+                    "ticket #%s closed during deployment of %s but cannot be decommissioned (no destroy pipeline)",
+                    t.id,
+                    t.app_slug,
+                )
+                target = "cleanup-failed" if run.result == "succeeded" else "failed"
+                if self.set_state(t, target, run=None, attempt=None):
+                    log_decision(t.id, "closed-during-deploy", to=target, slug=t.app_slug, run=run.id)
+            return
         else:
             still = self._still_requested(t)
             if still is None:
