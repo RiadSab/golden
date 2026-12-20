@@ -51,6 +51,10 @@ _CUT = "\n\n[…]\n\n"
 # Stands for a comment that only quotes earlier text: the quote (often our own
 # question, which names the allowed region) is never read as the requester's answer.
 QUOTE_ONLY = "[citation sans texte ajouté]"
+# Headings and labels of our "missing information" comment (messages.missing_info).
+_UNDERSTOOD_HEADER = "Ce que j'ai compris"
+_MISSING_HEADER = "Ce qu'il manque"
+_UNDERSTOOD_LABELS = {"app_name": "Application", "region": "Région", "team": "Équipe"}
 
 
 class _TextExtractor(HTMLParser):
@@ -305,6 +309,28 @@ class Ticket:
         Computed on the full text, so a new comment on a long ticket is never missed.
         """
         return hashlib.sha256(self._full_text().encode("utf-8")).hexdigest()[:12]
+
+    def earlier_understanding(self) -> dict[str, str]:
+        """Values listed under "Ce que j'ai compris" in our earlier questions, newest first.
+
+        Lets the agent keep what it already read when a later reading fails (for
+        example when the LLM endpoint refuses the ticket). The caller must still
+        check that each value is written in the current ticket text.
+        """
+        found: dict[str, str] = {}
+        for comment in reversed(self.agent_comments):
+            if _UNDERSTOOD_HEADER not in comment.text:
+                continue
+            section = comment.text.split(_UNDERSTOOD_HEADER, 1)[1].split(_MISSING_HEADER, 1)[0]
+            for field, label in _UNDERSTOOD_LABELS.items():
+                if field in found:
+                    continue
+                m = re.search(rf"(?m)^\s*{label}\s*:\s*(.+?)\s*$", section)
+                value = m.group(1).strip() if m else ""
+                # "non trouvé" means missing; "…" means the value was cut for display.
+                if value and value.lower() != "non trouvé" and not value.endswith("…"):
+                    found[field] = value
+        return found
 
     def last_agent_fingerprint(self) -> str | None:
         for comment in reversed(self.agent_comments):

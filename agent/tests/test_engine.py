@@ -5,7 +5,7 @@ import unittest
 from agent import messages
 from agent.devops import Run
 from agent.engine import HEALTH_GRACE_SECONDS, Engine, check_health
-from agent.extract import Extractor, LlmAnswerError, LlmError
+from agent.extract import Extractor, LlmAnswerError, LlmError, LlmFilteredError
 from agent.httpclient import HttpClient, HttpError, Response
 from agent.ticket import AGENT_MARK
 from agent.validate import Extraction
@@ -123,6 +123,51 @@ class MissingInfoTests(EngineTestCase):
         self.cycle()
         self.assertEqual(len(self.deploy_runs()), 1)
         self.assertIn("agent:deploying", self.state(1))
+
+    def test_name_read_in_prose_is_kept_when_the_answer_is_filtered(self):
+        # Ticket 177, 2026-12-20: the LLM read the name in a sentence, then the
+        # endpoint's filter refused the ticket once the requester answered.
+        llm = FakeLlm(Extraction(app_name="Inventaire Test", region=None, team="golden"))
+        self.engine = self.make_engine(extractor=Extractor(llm))
+        self.devops.add_ticket(
+            1, "App deployment", "Merci de déployer l'application Inventaire Test.<br>Équipe : golden"
+        )
+        self.cycle()
+        self.assertIn("agent:waiting-info", self.state(1))
+
+        llm.error = LlmFilteredError("blocked by label 'Jailbreak'")
+        self.devops.human_comment(1, "Région : Sweden Central")
+        self.cycle()
+        self.assertEqual(len(self.deploy_runs()), 1)
+        self.assertEqual(self.deploy_runs()[0]["appSlug"], "inventaire-test")
+        self.assertEqual(
+            [t for t in self.state(1) if t in ("agent:waiting-info", "agent:deploying")], ["agent:deploying"]
+        )
+
+    def test_filtered_ticket_with_free_text_only_asks_for_label_lines(self):
+        llm = FakeLlm(error=LlmFilteredError("blocked by label 'Jailbreak'"))
+        self.engine = self.make_engine(extractor=Extractor(llm))
+        self.devops.add_ticket(1, "App deployment", "Déployez Inventaire Test en Suède pour golden, merci.")
+        self.cycle()
+        self.assertEqual(self.deploy_runs(), [])
+        question = self.devops.comment_texts(1)[0]
+        self.assertIn("a refusé le texte libre", question)
+        self.assertIn("« Application : … »", question)
+
+    def test_earlier_value_no_longer_written_is_not_kept(self):
+        llm = FakeLlm(Extraction(app_name="Inventaire Test", region=None, team="golden"))
+        self.engine = self.make_engine(extractor=Extractor(llm))
+        self.devops.add_ticket(
+            1, "App deployment", "Merci de déployer l'application Inventaire Test.<br>Équipe : golden"
+        )
+        self.cycle()
+        llm.error = LlmFilteredError("blocked")
+        item = self.devops.items[1]
+        item["fields"]["System.Description"] = "Équipe : golden<br>Région : Sweden Central"
+        item["rev"] += 1
+        self.cycle()
+        self.assertEqual(self.deploy_runs(), [])
+        self.assertIn("agent:waiting-info", self.state(1))
 
     def test_s4_answer_by_editing_the_description_resumes(self):
         self.devops.add_ticket(1, "Déploiement", NO_REGION)

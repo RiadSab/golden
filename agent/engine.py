@@ -27,6 +27,7 @@ including tickets that left the agent's query (ignore tag added, moved, retyped)
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import re
 import time
@@ -39,7 +40,7 @@ from .extract import Extractor
 from .httpclient import HttpClient, HttpError
 from .logs import log_decision
 from .ticket import Comment, Ticket, html_to_text
-from .validate import DeploymentRequest, validate
+from .validate import DeploymentRequest, Extraction, is_grounded, validate
 
 log = logging.getLogger(__name__)
 
@@ -249,7 +250,7 @@ class Engine:
         before = t.agent_state
         ref = t.fingerprint()
         unchanged_since_agent = ref == t.last_agent_fingerprint()
-        extraction = self.extractor.extract(t.extraction_text())
+        extraction = self._extract(t)
         result = validate(
             extraction,
             location=self.cfg.azure_location,
@@ -511,7 +512,7 @@ class Engine:
         cached = self._request_checks.get(t.id)
         if cached and cached[0] == ref:
             return cached[1]
-        extraction = self.extractor.extract(t.extraction_text())
+        extraction = self._extract(t)
         result = validate(
             extraction,
             location=self.cfg.azure_location,
@@ -520,11 +521,36 @@ class Engine:
         )
         if result.request is None and extraction.llm_failed:
             return None
+        if result.request is None and extraction.llm_blocked and extraction.app_name is None:
+            # The filter refused the edited text and no "Application : …" line names
+            # another app: nothing says the request changed, so keep the deployment.
+            log.warning("ticket #%s edited during deployment but unreadable (filtered): kept", t.id)
+            self._request_checks[t.id] = (ref, True)
+            return True
         still = result.request is not None and result.request.app_slug == t.app_slug
         self._request_checks[t.id] = (ref, still)
         if not still:
             log.warning("ticket #%s changed during the deployment of %s: no longer requested", t.id, t.app_slug)
         return still
+
+    def _extract(self, t: Ticket) -> Extraction:
+        """Read the ticket. When only the rule-based fallback could read it, keep the
+        values understood earlier that it missed, as long as they are still written
+        in the ticket. A real LLM reading is trusted as is: a null there may be a
+        requester's correction."""
+        text = t.extraction_text()
+        extraction = self.extractor.extract(text)
+        if extraction.source == "llm":
+            return extraction
+        kept = {
+            field: value
+            for field, value in t.earlier_understanding().items()
+            if getattr(extraction, field) is None and is_grounded(value, text)
+        }
+        if not kept:
+            return extraction
+        log.info("ticket #%s: kept earlier %s", t.id, ", ".join(sorted(kept)))
+        return dataclasses.replace(extraction, **kept, source=f"{extraction.source}+memory")
 
     def _can_destroy(self, t: Ticket) -> bool:
         return bool(t.app_slug) and self.cfg.destroy_pipeline_id is not None
