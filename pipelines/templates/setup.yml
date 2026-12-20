@@ -1,0 +1,10 @@
+# Common first steps of every job on our self-hosted agent.
+steps:
+  - bash: |
+      set -euo pipefail
+      # Tools installed with pipx / pip --user live here.
+      echo "##vso[task.prependpath]$HOME/.local/bin"
+      # Reuse downloaded Terraform providers between runs (faster init).
+      mkdir -p "$HOME/.terraform.d/plugin-cache"
+      echo "##vso[task.setvariable variable=TF_PLUGIN_CACHE_DIR]$HOME/.terraform.d/plugin-cache"
+    displayName: Prepare the agent environment

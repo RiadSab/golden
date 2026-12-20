@@ -1,0 +1,33 @@
+# Smoke test of the self-hosted agent: tools present, secrets readable (never printed).
+trigger: none
+pr: none
+
+pool:
+  name: pool-equipe-golden
+
+variables:
+  - group: golden-azure
+
+steps:
+  - template: templates/setup.yml
+
+  - bash: |
+      set -euo pipefail
+      uname -a
+      terraform version
+      ansible --version
+      python3 --version
+      curl --version | head -n 1
+    displayName: Tool versions
+
+  - bash: |
+      set -euo pipefail
+      for v in ARM_CLIENT_ID ARM_CLIENT_SECRET ARM_TENANT_ID ARM_SUBSCRIPTION_ID TF_STATE_SA KEY_VAULT_NAME; do
+        if [ -n "${!v:-}" ]; then echo "$v is set"; else echo "##vso[task.logissue type=error]$v is missing"; exit 1; fi
+      done
+    displayName: Variable group is readable
+    env:
+      ARM_CLIENT_ID: $(ARM_CLIENT_ID)
+      ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
+      ARM_TENANT_ID: $(ARM_TENANT_ID)
+      ARM_SUBSCRIPTION_ID: $(ARM_SUBSCRIPTION_ID)

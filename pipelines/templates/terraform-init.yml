@@ -1,0 +1,24 @@
+# terraform init for one application: its own state file apps/<appSlug>.tfstate.
+parameters:
+  - name: appSlug
+    type: string
+  - name: workingDirectory
+    type: string
+    default: infra/app
+
+steps:
+  - bash: |
+      set -euo pipefail
+      terraform init -input=false -reconfigure \
+        -backend-config="resource_group_name=${TF_STATE_RG}" \
+        -backend-config="storage_account_name=${TF_STATE_SA}" \
+        -backend-config="container_name=${TF_STATE_CONTAINER}" \
+        -backend-config="key=apps/${APP_SLUG}.tfstate"
+    displayName: terraform init (apps/${{ parameters.appSlug }}.tfstate)
+    workingDirectory: ${{ parameters.workingDirectory }}
+    env:
+      ARM_CLIENT_ID: $(ARM_CLIENT_ID)
+      ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
+      ARM_TENANT_ID: $(ARM_TENANT_ID)
+      ARM_SUBSCRIPTION_ID: $(ARM_SUBSCRIPTION_ID)
+      APP_SLUG: ${{ parameters.appSlug }}
