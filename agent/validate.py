@@ -15,7 +15,6 @@ from html import escape
 SLUG_RE = re.compile(r"^[a-z][a-z0-9-]{1,28}[a-z0-9]$")
 MAX_SLUG = 30
 
-# Canonical Azure region -> display name.
 REGIONS = {
     "swedencentral": "Sweden Central",
     "swedensouth": "Sweden South",
@@ -51,7 +50,6 @@ REGIONS = {
 
 # Loose wordings (normalized: lowercase, no accents, letters and digits only).
 REGION_ALIASES = {
-    # Sweden Central (our resource group)
     "suede": "swedencentral",
     "suedecentral": "swedencentral",
     "suedecentre": "swedencentral",
@@ -67,7 +65,6 @@ REGION_ALIASES = {
     "sudsuede": "swedensouth",
     "southsweden": "swedensouth",
     "malmo": "swedensouth",
-    # France
     "france": "francecentral",
     "francecentre": "francecentral",
     "francecentrale": "francecentral",
@@ -76,7 +73,6 @@ REGION_ALIASES = {
     "francesud": "francesouth",
     "sudfrance": "francesouth",
     "marseille": "francesouth",
-    # Other European regions
     "europeouest": "westeurope",
     "europedelouest": "westeurope",
     "ouesteurope": "westeurope",
@@ -108,7 +104,6 @@ REGION_ALIASES = {
     "madrid": "spaincentral",
     "pologne": "polandcentral",
     "varsovie": "polandcentral",
-    # Americas
     "virginie": "eastus",
     "virginia": "eastus",
     "esteu": "eastus",
@@ -267,7 +262,6 @@ def validate(extraction: Extraction, *, location: str, team_name: str, require_t
     problems: list[Problem] = []
     allowed = region_label(location)
 
-    # Application name
     slug = slugify(extraction.app_name)
     if not extraction.app_name or not extraction.app_name.strip():
         problems.append(Problem("app_name", "missing", "Le <b>nom de l'application</b> à déployer n'est pas indiqué."))
@@ -281,7 +275,6 @@ def validate(extraction: Extraction, *, location: str, team_name: str, require_t
             )
         )
 
-    # Region
     canonical = normalize_region(extraction.region)
     if not extraction.region or not extraction.region.strip():
         problems.append(
@@ -306,7 +299,6 @@ def validate(extraction: Extraction, *, location: str, team_name: str, require_t
             )
         )
 
-    # Team
     team = normalize_team(extraction.team)
     accepted = {team_name, f"equipe-{team_name}"}
     if not team:

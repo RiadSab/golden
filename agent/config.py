@@ -59,7 +59,6 @@ def _int(value: str, name: str, minimum: int | None = None) -> int:
 
 @dataclass(frozen=True)
 class Config:
-    # Azure DevOps
     org_url: str
     project: str
     pat: str = field(repr=False)
@@ -67,7 +66,6 @@ class Config:
     destroy_pipeline_id: int | None = None
     pipeline_ref: str = "refs/heads/main"
 
-    # Ticket selection
     work_item_types: tuple[str, ...] = ()
     ignore_tag: str = "interne"
     since: str | None = None
@@ -76,13 +74,11 @@ class Config:
     # Other identities whose signed comments are ours (e.g. a backup machine's PAT owner).
     agent_identity_ids: tuple[str, ...] = ()
 
-    # Rules
     team_name: str = "golden"
     azure_location: str = "swedencentral"
     max_apps: int = 2
     require_team: bool = True
 
-    # LLM
     llm_base_url: str | None = None
     llm_api_key: str | None = field(default=None, repr=False)
     llm_model: str = "DeepSeek-V4-Flash"
@@ -91,7 +87,6 @@ class Config:
     llm_json_mode: bool = True
     llm_timeout: int = 30
 
-    # Service
     poll_seconds: int = 30
     log_level: str = "INFO"
     data_dir: Path = Path("./agent-data")

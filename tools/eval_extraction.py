@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the real LLM on the ticket test set and score it (task T0.8 / T1.10).
+"""Run the real LLM on the ticket test set and score it.
 
     python3 tools/eval_extraction.py [--env-file .env]
 

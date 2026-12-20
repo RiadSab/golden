@@ -710,7 +710,6 @@ class AuditRegressionTests(EngineTestCase):
             self.devops.finish(self.current_run(ticket_id), result="failed")
             self.cycle()
 
-    # Failed health checks still published the URLs.
     def test_urls_are_published_only_once_the_app_answers(self):
         now, healthy = [0.0], [False]
         self.engine = Engine(
@@ -746,7 +745,6 @@ class AuditRegressionTests(EngineTestCase):
         self.finish_cleanup(1)
         self.assertIn("agent:failed", self.state(1))
 
-    # A failed destroy released the capacity slot (and the slug).
     def test_failed_destroy_keeps_the_slot_and_the_slug(self):
         self.deploy_new_ticket(1, "Alpha")
         self.deploy_new_ticket(2, "Beta")
@@ -774,8 +772,6 @@ class AuditRegressionTests(EngineTestCase):
         self.finish_cleanup(1)
         self.assertIn("agent:decommissioned", self.state(1))
 
-    # Cleanup could hit an existing app / deploy while it is destroyed: the owner
-    # ticket left the agent's query and its app became invisible.
     def test_ticket_outside_the_query_keeps_its_slot_and_its_slug(self):
         self.engine = self.make_engine(max_apps=2)
         self.deploy_new_ticket(1, "Alpha")
@@ -805,7 +801,6 @@ class AuditRegressionTests(EngineTestCase):
         self.assertIn("agent:queued", self.state(2))
         self.assertEqual(len(self.deploy_runs()), 1)
 
-    # Closing a ticket during a failed deployment triggered another attempt.
     def test_closing_a_ticket_during_a_failing_deployment_never_redeploys(self):
         self.devops.add_ticket(1, "Déploiement", COMPLETE)
         self.cycle()
@@ -830,7 +825,6 @@ class AuditRegressionTests(EngineTestCase):
         self.finish_cleanup(1)
         self.assertIn("agent:decommissioned", self.state(1))
 
-    # Corrections made during a deployment were ignored.
     def test_correction_during_deployment_replaces_the_app(self):
         self.devops.add_ticket(1, "Déploiement", COMPLETE)
         self.cycle()
@@ -873,7 +867,6 @@ class AuditRegressionTests(EngineTestCase):
         self.cycle()
         self.assertIn("agent:deployed", self.state(1))
 
-    # The LLM could be handed the allowed region by a quote-only reply.
     def test_quote_only_reply_does_not_supply_the_missing_region(self):
         class ReadingLlm:
             """Picks "Sweden Central" up wherever it appears, as a careless model could."""

@@ -85,7 +85,6 @@ class DevOpsClient:
         self.dry_run = dry_run
         self._identity_id: str | None = None
 
-    # -- helpers -----------------------------------------------------------
     def _get(self, url: str):
         return self._http.request("GET", url, headers=self._auth).json()
 
@@ -97,7 +96,6 @@ class DevOpsClient:
     def ticket_url(self, ticket_id: int) -> str:
         return f"{self._base}/_workitems/edit/{ticket_id}"
 
-    # -- identity ----------------------------------------------------------
     def _authenticated_user(self) -> dict:
         data = self._get(f"{self.org_url}/_apis/connectionData")
         return (data or {}).get("authenticatedUser") or {}
@@ -115,7 +113,6 @@ class DevOpsClient:
             self._identity_id = identity
         return self._identity_id
 
-    # -- Boards: read ------------------------------------------------------
     def query_ids(self, wiql: str, top: int | None = None) -> list[int]:
         top_param = f"&$top={top}" if top is not None else ""
         data = self._send("POST", f"{self._base}/_apis/wit/wiql?{API}{top_param}", {"query": wiql})
@@ -142,7 +139,6 @@ class DevOpsClient:
                 break
         return comments
 
-    # -- Boards: write -----------------------------------------------------
     def add_comment(self, ticket_id: int, html: str) -> None:
         if self.dry_run:
             log.info("dry-run: comment on #%s skipped", ticket_id)
@@ -168,7 +164,6 @@ class DevOpsClient:
         )
         return int(data["rev"]) if isinstance(data, dict) and "rev" in data else None
 
-    # -- Pipelines ---------------------------------------------------------
     def queue_run(self, pipeline_id: int, parameters: dict[str, str], ref: str) -> Run:
         if self.dry_run:
             log.info("dry-run: pipeline %s not queued (parameters %s)", pipeline_id, parameters)

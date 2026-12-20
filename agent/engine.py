@@ -152,7 +152,6 @@ class Engine:
             return self._custom_health(api_url)
         return check_health(api_url, HttpClient(retries=0), front_url=front_url)
 
-    # ------------------------------------------------------------------ cycle
     def run_cycle(self) -> dict[str, int]:
         ids = self.devops.query_ids(self.wiql)
         tickets = [Ticket.from_api(w) for w in self.devops.get_work_items(ids)] if ids else []
@@ -229,7 +228,7 @@ class Engine:
         # New ticket, or waiting for information, or failed.
         self.load_comments(t)
         if state in ("waiting-info", "failed") and t.fingerprint() == t.last_agent_fingerprint():
-            self._seen[t.id] = key  # nothing new from the requester
+            self._seen[t.id] = key
             return
         self.evaluate(t, ctx)
         if self.cfg.dry_run:
@@ -242,7 +241,6 @@ class Engine:
             return not (other.agent_state == "deployed" and not ctx.is_closed(other))
         return ctx.active_count(exclude=t.id) >= self.cfg.max_apps
 
-    # ------------------------------------------------------------- evaluate
     def evaluate(self, t: Ticket, ctx: Context, attempt: int = 1, previous: Run | None = None) -> None:
         if ctx.is_closed(t):  # callers never get here; a closed ticket must never be deployed
             log.warning("ticket #%s is closed: not evaluated", t.id)
@@ -391,7 +389,6 @@ class Engine:
         )
         return True
 
-    # ---------------------------------------------------------------- deploy
     def _handle_failed_deploy(self, t: Ticket, ctx: Context, run: Run, *, allow_retry: bool, why: str = "") -> None:
         closed = ctx.is_closed(t)
         if allow_retry and not closed and t.attempt < MAX_DEPLOY_ATTEMPTS:
@@ -510,7 +507,7 @@ class Engine:
         edited during the run). None: cannot tell now (LLM unavailable)."""
         ref = t.fingerprint()
         if ref == t.last_agent_fingerprint():
-            return True  # nothing new from the requester since the deployment started
+            return True
         cached = self._request_checks.get(t.id)
         if cached and cached[0] == ref:
             return cached[1]
@@ -529,7 +526,6 @@ class Engine:
             log.warning("ticket #%s changed during the deployment of %s: no longer requested", t.id, t.app_slug)
         return still
 
-    # --------------------------------------------------------------- destroy
     def _can_destroy(self, t: Ticket) -> bool:
         return bool(t.app_slug) and self.cfg.destroy_pipeline_id is not None
 
@@ -625,7 +621,6 @@ class Engine:
         log_decision(t.id, "retry-cleanup", slug=t.app_slug, reason=t.cleanup_reason)
         self.decommission(t, reason=t.cleanup_reason, retry=True)
 
-    # --------------------------------------------------------------- helpers
     def _artifact_urls(self, run_id: int) -> tuple[str, str]:
         """URLs published by a deploy run (urls.json artifact); ValueError if malformed."""
         data = self.devops.get_artifact_json(run_id, "urls", "urls.json")

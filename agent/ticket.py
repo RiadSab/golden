@@ -192,7 +192,6 @@ class Ticket:
             comment_count=int(f.get("System.CommentCount", 0) or 0),
         )
 
-    # -- agent state (stored as tags, so the agent keeps no state of its own) --
     @property
     def agent_state(self) -> str | None:
         for tag in self.tags:
@@ -262,7 +261,6 @@ class Ticket:
                 tags.append(f"{STATE_PREFIX}{key}-{current[key]}")
         return tags
 
-    # -- content -------------------------------------------------------------
     @property
     def human_comments(self) -> list[Comment]:
         return [c for c in (self.comments or []) if not c.is_agent]

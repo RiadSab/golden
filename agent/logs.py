@@ -86,9 +86,6 @@ def setup_logging(level: str, data_dir: Path, secrets: tuple[str, ...] = ()) -> 
     decisions.addHandler(decision_file)
     decisions.propagate = True  # also visible on stdout
 
-    # Never let the standard library log full URLs with credentials.
-    logging.getLogger("urllib3").setLevel(logging.WARNING)
-
 
 def log_decision(ticket_id: int, decision: str, **data: object) -> None:
     logging.getLogger(DECISIONS_LOGGER).info(
