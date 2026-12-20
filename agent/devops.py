@@ -30,6 +30,7 @@ class Run:
     result: str | None  # succeeded | failed | canceled | None while running
     web_url: str
     created: str = ""
+    finished: str = ""
 
     @property
     def completed(self) -> bool:
@@ -152,13 +153,28 @@ class DevOpsClient:
                 break
         return comments
 
-    def add_comment(self, ticket_id: int, html: str) -> None:
+    def add_comment(self, ticket_id: int, html: str) -> int | None:
+        """Posts a comment; returns its id (None in dry run or if the answer has none)."""
         if self.dry_run:
             log.info("dry-run: comment on #%s skipped", ticket_id)
-            return
+            return None
         # Retried like other calls: at worst a comment appears twice, while a lost
         # one can leave a requester without an answer (duplicate, failed).
-        self._send("POST", f"{self._base}/_apis/wit/workItems/{ticket_id}/comments?{COMMENTS_API}", {"text": html})
+        data = self._send(
+            "POST", f"{self._base}/_apis/wit/workItems/{ticket_id}/comments?{COMMENTS_API}", {"text": html}
+        )
+        return int(data["id"]) if isinstance(data, dict) and isinstance(data.get("id"), int) else None
+
+    def update_comment(self, ticket_id: int, comment_id: int, html: str) -> None:
+        """Replaces the text of one of our comments (the live progress of a deployment)."""
+        if self.dry_run:
+            log.info("dry-run: update of comment %s on #%s skipped", comment_id, ticket_id)
+            return
+        self._send(
+            "PATCH",
+            f"{self._base}/_apis/wit/workItems/{ticket_id}/comments/{comment_id}?{COMMENTS_API}",
+            {"text": html},
+        )
 
     def set_tags(self, ticket_id: int, tags: list[str], expected_rev: int | None = None) -> int | None:
         """Replace the tag list. With expected_rev, fails if someone edited the ticket meanwhile."""
@@ -236,4 +252,5 @@ class DevOpsClient:
             result=data.get("result"),
             web_url=data.get("_links", {}).get("web", {}).get("href", ""),
             created=data.get("createdDate", ""),
+            finished=data.get("finishedDate") or "",
         )

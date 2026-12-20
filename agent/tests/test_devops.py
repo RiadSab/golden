@@ -211,3 +211,29 @@ class StageTests(unittest.TestCase):
     def test_run_without_timeline_yet(self):
         devops, _ = client((200, {"records": None}))
         self.assertEqual(devops.get_stages(5), [])
+
+
+class CommentTests(unittest.TestCase):
+    def test_add_returns_the_new_comment_id(self):
+        devops, rec = client((200, {"id": 42, "text": "x"}))
+        self.assertEqual(devops.add_comment(7, "<b>x</b>"), 42)
+        self.assertEqual(rec.requests[0].get_method(), "POST")
+
+    def test_update_patches_that_comment(self):
+        devops, rec = client((200, {"id": 42}))
+        devops.update_comment(7, 42, "<b>y</b>")
+        req = rec.requests[0]
+        self.assertEqual(req.get_method(), "PATCH")
+        self.assertIn("/_apis/wit/workItems/7/comments/42?api-version=7.1-preview.4", req.full_url)
+        self.assertEqual(json.loads(req.data), {"text": "<b>y</b>"})
+
+    def test_dry_run_changes_nothing(self):
+        devops, rec = client(dry_run=True)
+        self.assertIsNone(devops.add_comment(7, "x"))
+        devops.update_comment(7, 42, "y")
+        self.assertEqual(rec.requests, [])
+
+    def test_run_finish_time(self):
+        devops, _ = client((200, {"id": 9, "state": "completed", "createdDate": "a", "finishedDate": "b"}))
+        run = devops.get_run(1, 9)
+        self.assertEqual((run.created, run.finished), ("a", "b"))

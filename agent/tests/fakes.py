@@ -40,6 +40,8 @@ class FakeDevOps:
         self._next_run = 100
         self._next_comment = 1
         self.dry_run = False
+        self.stages: dict[int, list] = {}  # run id -> [Stage]
+        self.updates: list[tuple[int, int]] = []  # (ticket, comment) edited
 
     # -- test helpers ------------------------------------------------------
     def add_ticket(
@@ -125,8 +127,20 @@ class FakeDevOps:
     def get_comments(self, ticket_id: int) -> list[dict]:
         return copy.deepcopy(self.comments[ticket_id])
 
-    def add_comment(self, ticket_id: int, html: str) -> None:
+    def add_comment(self, ticket_id: int, html: str) -> int:
         self._append_comment(ticket_id, html)
+        return self.comments[ticket_id][-1]["id"]
+
+    def update_comment(self, ticket_id: int, comment_id: int, html: str) -> None:
+        for c in self.comments[ticket_id]:
+            if c["id"] == comment_id:
+                c["text"] = html
+                self.updates.append((ticket_id, comment_id))
+                return
+        raise HttpError(404, f"comment {comment_id} not found on #{ticket_id}")
+
+    def get_stages(self, run_id: int) -> list:
+        return list(self.stages.get(run_id, []))
 
     def set_tags(self, ticket_id: int, tags: list[str], expected_rev: int | None = None) -> int:
         item = self.items[ticket_id]
