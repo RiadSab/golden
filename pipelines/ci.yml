@@ -30,6 +30,18 @@ stages:
               cd backend && python -m pytest -q
             displayName: Backend unit tests
 
+          # Same version ranges the VMs install from: audits what a deployment would get today.
+          # Own virtualenv, so the audit tool's dependencies never mix with the backend's.
+          - bash: |
+              set -euo pipefail
+              venv="$(Agent.TempDirectory)/venv-audit"
+              python3 -m venv "$venv"
+              "$venv/bin/pip" install --quiet --disable-pip-version-check "pip-audit==$PIP_AUDIT_VERSION"
+              "$venv/bin/pip-audit" -r backend/requirements.txt --progress-spinner off
+            displayName: Audit backend dependencies (pip-audit)
+            env:
+              PIP_AUDIT_VERSION: 2.10.1
+
       - job: secrets
         displayName: Secret scan
         variables:
