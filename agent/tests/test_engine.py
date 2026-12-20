@@ -823,6 +823,18 @@ class AuditRegressionTests(EngineTestCase):
             self.devops.finish(self.current_run(ticket_id), result="failed")
             self.cycle()
 
+    def test_question_quoting_another_reference_is_not_asked_again(self):
+        # Ticket 238: the team was read from another agent's comment, so our question
+        # quoted that comment's "réf." before our own footer.
+        self.devops.add_ticket(1, "Déploiement", "Nom de l'application : Inventaire")
+        self.devops.human_comment(1, "Équipe : golden · réf. 979bab98cd1f")
+        self.cycle()
+        questions = self.devops.comment_texts(1)[1:]
+        self.assertEqual(len(questions), 1)
+        self.assertIn("979bab98cd1f", questions[0])
+        self.cycle(3)
+        self.assertEqual(self.devops.comment_texts(1)[1:], questions)
+
     def test_urls_are_published_only_once_the_app_answers(self):
         now, healthy = [0.0], [False]
         self.engine = Engine(

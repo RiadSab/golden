@@ -126,9 +126,12 @@ def html_to_text(html: str | None) -> str:
 
 
 def parse_ref(text: str) -> str | None:
-    """The ticket-content reference ("réf. <hash>") one of our comments answers."""
-    m = _REF.search(text)
-    return m.group(1) if m else None
+    """The ticket-content reference ("réf. <hash>") one of our comments answers.
+
+    The last one: ours is in the footer, and the body may quote the ticket, which
+    can hold another réf. (another agent's comment, a pasted message)."""
+    refs = _REF.findall(text)
+    return refs[-1] if refs else None
 
 
 _EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
@@ -375,11 +378,11 @@ class Ticket:
             return None
         index = questions[-1]
         question = comments[index]
-        ref = _REF.search(question.text)
+        ref = parse_ref(question.text)
         # The same comments as the fingerprint: those that belong to the request.
         request = {id(c) for c in self.human_comments}
         answered = [c for c in comments[:index] if id(c) in request]
-        if not ref or _digest(self._full_text(answered)) != ref.group(1):
+        if not ref or _digest(self._full_text(answered)) != ref:
             return None
 
         values: dict[str, str] = {}

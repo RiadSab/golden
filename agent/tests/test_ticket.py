@@ -128,6 +128,20 @@ class ContentTests(unittest.TestCase):
         self.assertEqual(t.last_agent_fingerprint(), "0123456789ab")
         self.assertEqual(t.published_urls(), ("http://1.2.3.4", "http://1.2.3.4:8000"))
 
+    def test_reference_is_the_footer_one_even_when_the_body_quotes_another(self):
+        t = ticket()
+        t.comments = [
+            Comment(
+                1,
+                html_to_text(
+                    "Équipe : « …de l'équipe golden · réf. 979bab98cd1f. Un humain… »"
+                    f"<i>{AGENT_MARK} message · réf. 2ec50f4d666a</i>"
+                ),
+                "",
+            )
+        ]
+        self.assertEqual(t.last_agent_fingerprint(), "2ec50f4d666a")
+
     def test_human_reply_quoting_agent_is_not_ignored_and_quote_is_stripped(self):
         agent_html = messages.missing_info(messages.Extraction("Inventaire", None, "golden"), [], "0123456789ab")
         top_quoted = Comment.from_api(
