@@ -18,6 +18,7 @@ If information is missing, it deploys nothing and asks for it, then resumes on i
 | `infra/modules/inventaire-app/` | one app = VNet, subnet, NSG, public IP, NIC, VM Standard_D2als_v6 |
 | `infra/app/` | root config, one state per app (`apps/<slug>.tfstate`) |
 | `ansible/` | PostgreSQL, API (systemd), front + Nginx |
+| `policy/terraform/` | the brief's rules as Rego, checked by conftest on every plan before apply (`conftest verify --policy policy/terraform`) |
 | `pipelines/` | `deploy.yml`, `destroy.yml`, `ci.yml`, `hello.yml` |
 | `tools/` | agent service install, Terraform → Ansible bridge, LLM evaluation |
 
