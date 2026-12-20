@@ -10,12 +10,34 @@ from html import escape
 from .ticket import AGENT_MARK
 from .validate import DeploymentRequest, Extraction, Problem, clean_display, region_label
 
+# A human adds this tag to a ticket to take it over: the agent then leaves it alone.
+PAUSE_TAG = "pause-agent"
+
 
 def _footer(ref: str | None) -> str:
     ref_part = f" · réf. {ref}" if ref else ""
     return (
         f"<br><br><i>{AGENT_MARK} Message automatique de l'agent IA de l'équipe golden{ref_part}. "
-        "Un humain de l'équipe peut reprendre la main à tout moment.</i>"
+        f"Un humain peut reprendre la main à tout moment : il suffit d'ajouter l'étiquette "
+        f"« {PAUSE_TAG} » à ce ticket.</i>"
+    )
+
+
+PAUSED_NOTICE = "Un humain a pris la main sur ce ticket"
+
+
+def paused() -> str:
+    return (
+        f"{PAUSED_NOTICE} (étiquette « {PAUSE_TAG} ») : je n'y fais plus rien, ni commentaire, ni déploiement, "
+        "ni suppression. Un déploiement déjà lancé n'est pas interrompu : il peut être annulé dans Azure Pipelines. "
+        f"Retirez l'étiquette pour me rendre la main." + _footer(None)
+    )
+
+
+def resumed() -> str:
+    return (
+        f"L'étiquette « {PAUSE_TAG} » a été retirée : je reprends le suivi de ce ticket là où il en était."
+        + _footer(None)
     )
 
 

@@ -161,6 +161,8 @@ class Engine:
         self._request_checks: dict[int, tuple[str, bool]] = {}  # ticket -> (fingerprint, still requested)
         self._reported_holders: set[int] = set()
         self._paused = False
+        self._human_tickets: set[int] = set()  # tagged pause-agent when last seen
+        self._pause_seen: dict[int, tuple[int, int]] = {}
 
     def _check_urls_health(self, front_url: str, api_url: str) -> bool:
         if self._custom_health is not None:
@@ -210,6 +212,8 @@ class Engine:
 
     def process(self, t: Ticket, ctx: Context) -> None:
         key = (t.rev, t.comment_count)
+        if self._handed_to_human(t, key):
+            return
         state = t.agent_state
         closed = ctx.is_closed(t)
 
@@ -262,6 +266,28 @@ class Engine:
         self.evaluate(t, ctx)
         if self.cfg.dry_run:
             self._seen[t.id] = key
+
+    def _handed_to_human(self, t: Ticket, key: tuple[int, int]) -> bool:
+        """A ticket tagged pause-agent belongs to a human: say so once, then do
+        nothing on it (its app keeps its slot). Without the tag, resume."""
+        paused = any(tag.lower() == messages.PAUSE_TAG for tag in t.tags)
+        if not paused:
+            if t.id in self._human_tickets:
+                self._human_tickets.discard(t.id)
+                self.comment(t, messages.resumed())
+                log_decision(t.id, "human-handed-back", state=t.agent_state)
+            return False
+        if self._pause_seen.get(t.id) == key:
+            return True
+        self.load_comments(t)
+        notices = [c for c in t.agent_comments if messages.PAUSED_NOTICE in c.text]
+        last = t.agent_comments[-1] if t.agent_comments else None
+        if not notices or last is not notices[-1]:
+            self.comment(t, messages.paused())
+            log_decision(t.id, "human-took-over", state=t.agent_state)
+        self._human_tickets.add(t.id)
+        self._pause_seen[t.id] = key
+        return True
 
     def _still_waiting(self, t: Ticket, ctx: Context) -> bool:
         slug = t.app_slug

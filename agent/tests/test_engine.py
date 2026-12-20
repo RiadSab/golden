@@ -1062,3 +1062,45 @@ class PauseFileTests(EngineTestCase):
         pause.unlink()
         self.cycle()
         self.assertIn("agent:deploying", self.state(1))
+
+
+class HumanTakeoverTests(EngineTestCase):
+    def pause(self, ticket_id, on=True):
+        tags = [x for x in self.devops.tags(ticket_id) if x != "pause-agent"] + (["pause-agent"] if on else [])
+        self.devops.items[ticket_id]["fields"]["System.Tags"] = "; ".join(tags)
+        self.devops.items[ticket_id]["rev"] += 1
+
+    def test_tagged_ticket_gets_one_notice_and_nothing_else(self):
+        self.devops.add_ticket(1, "Déploiement", COMPLETE, tags=("pause-agent",))
+        self.cycle(3)
+        self.assertEqual(self.devops.queued, [])
+        comments = self.devops.comment_texts(1)
+        self.assertEqual(len(comments), 1)
+        self.assertIn("Un humain a pris la main", comments[0])
+        self.assertEqual(self.state(1), [])
+
+    def test_paused_during_deployment_keeps_its_slot_and_resumes(self):
+        self.devops.add_ticket(1, "Déploiement", COMPLETE)
+        self.cycle()
+        self.pause(1)
+        self.devops.finish(100)
+        self.cycle(2)
+        self.assertFalse(any("FRONT_URL" in c for c in self.devops.comment_texts(1)), "nothing posted while paused")
+        self.assertIn("agent:deploying", self.state(1))
+
+        self.devops.add_ticket(2, "Autre", COMPLETE.replace("Inventaire", "Stock"))
+        self.devops.add_ticket(3, "Encore", COMPLETE.replace("Inventaire", "Caisse"))
+        self.cycle()
+        self.assertIn("agent:queued", self.state(3), "the paused ticket still holds a slot")
+
+        self.pause(1, on=False)
+        self.cycle()
+        texts = self.devops.comment_texts(1)
+        self.assertIn("je reprends le suivi", texts[-3])
+        self.assertTrue(texts[-2].startswith("<pre>\nFRONT_URL="))
+        self.assertIn("agent:deployed", self.state(1))
+
+    def test_footer_tells_how_to_take_over(self):
+        self.devops.add_ticket(1, "Déploiement", NO_REGION)
+        self.cycle()
+        self.assertIn("ajouter l'étiquette « pause-agent »", self.devops.comment_texts(1)[0])
