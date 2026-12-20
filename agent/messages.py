@@ -173,8 +173,13 @@ def progress(stages: list, now: datetime, *, remaining_min: float | None, result
             lines.append(f"❌ {label} : échec")
     cleanup = by_name.get("Cleanup")
     if cleanup is not None and cleanup.start:
-        done = cleanup.state == "completed"
-        lines.append(("✅ " if done and cleanup.result == "succeeded" else "⏳ ") + _CLEANUP)
+        if cleanup.state != "completed":
+            icon = "⏳ "
+        elif cleanup.result in ("succeeded", "succeededWithIssues"):
+            icon = "✅ "
+        else:
+            icon = "❌ "
+        lines.append(icon + _CLEANUP)
 
     if result is None:
         if remaining_min is None:

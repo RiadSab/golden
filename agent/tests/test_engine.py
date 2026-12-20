@@ -1126,6 +1126,20 @@ class ProgressTests(EngineTestCase):
         self.assertIn("⏳ Installation de l'application", text)
         self.assertIn("Région : « Région : Sweden Central » (description)", text)
 
+    def test_failed_cleanup_stage_shows_failure_icon(self):
+        self.start()
+        failed_cfg = Stage(
+            "Configure", "Configure (Ansible)", "completed", "failed", "2026-12-20T03:22:41Z", "2026-12-20T03:23:00Z", 3
+        )
+        failed_cleanup = Stage(
+            "Cleanup", "Cleanup", "completed", "failed", "2026-12-20T03:23:05Z", "2026-12-20T03:23:50Z", 6
+        )
+        self.devops.stages[100] = self.stages(failed_cfg, failed_cleanup)
+        self.devops.finish(100, result="failed")
+        self.cycle()
+        text = self.devops.comments[1][0]["text"]
+        self.assertIn("❌ Suppression de ce qui a été créé (après échec)", text)
+
 
 class PauseFileTests(EngineTestCase):
     def setUp(self):
