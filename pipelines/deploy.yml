@@ -30,6 +30,10 @@ parameters:
     displayName: Destroy what was created if the deployment fails
     type: boolean
     default: true
+  - name: planOnly
+    displayName: Plan and policy check only, create nothing (for tests and demos)
+    type: boolean
+    default: false
 
 pool:
   name: pool-equipe-golden
@@ -177,6 +181,7 @@ stages:
 
           - bash: terraform apply -input=false tfplan
             displayName: terraform apply (the checked plan)
+            condition: and(succeeded(), eq('${{ parameters.planOnly }}', 'False'))
             workingDirectory: infra/app
             env:
               ARM_CLIENT_ID: $(ARM_CLIENT_ID)
@@ -199,6 +204,7 @@ stages:
               echo "API_URL=$api"
             name: tfout
             displayName: Read public URLs
+            condition: and(succeeded(), eq('${{ parameters.planOnly }}', 'False'))
             workingDirectory: infra/app
             env:
               ARM_CLIENT_ID: $(ARM_CLIENT_ID)
@@ -209,6 +215,8 @@ stages:
   - stage: Configure
     displayName: Configure (Ansible)
     dependsOn: Infra
+    # planOnly: stop after the policy check (Verify and Publish then skip too).
+    condition: and(succeeded(), eq('${{ parameters.planOnly }}', 'False'))
     jobs:
       - job: ansible
         displayName: ansible-playbook site.yml
