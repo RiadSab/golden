@@ -60,7 +60,7 @@ stages:
                 echo "##vso[task.logissue type=error]Invalid appSlug"
                 exit 1
               fi
-              loc="$(echo "$LOCATION" | xargs)"
+              loc="$(printf '%s\n' "$LOCATION" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
               if [ -n "$loc" ] && ! [[ "$loc" =~ ^[a-z0-9]+$ ]]; then
                 echo "##vso[task.logissue type=error]Invalid location"
                 exit 1
@@ -152,8 +152,8 @@ stages:
 
           - bash: |
               set -euo pipefail
-              export TF_VAR_location="$(echo "$LOCATION" | xargs)"
-              export TF_VAR_app_name="$(echo "$APP_NAME" | xargs)"
+              export TF_VAR_location="$(printf '%s\n' "$LOCATION" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+              export TF_VAR_app_name="$(printf '%s\n' "$APP_NAME" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
               terraform plan -input=false -out=tfplan
               # JSON for the policy check. It can hold secrets already in the state
               # (before values): kept in the job's temp folder, never published.

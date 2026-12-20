@@ -183,6 +183,32 @@ class PolicyGateTests(unittest.TestCase):
     def test_a_compliant_plan_passes(self):
         self.assertEqual(self.run_policy_step(0).returncode, 0)
 
+    def test_app_name_with_quotes_does_not_crash_plan_step(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_tf = Path(tmp) / "terraform"
+            out_file = Path(tmp) / "env.txt"
+            fake_tf.write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" = "plan" ]; then\n'
+                f'  printf "%s|%s" "$TF_VAR_location" "$TF_VAR_app_name" > "{out_file}"\n'
+                "fi\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            fake_tf.chmod(0o755)
+            script = bash_step("deploy.yml", "terraform plan -input=false -out=tfplan").replace(
+                "$(Agent.TempDirectory)", tmp
+            )
+            env = {
+                **os.environ,
+                "PATH": f"{tmp}{os.pathsep}{os.environ['PATH']}",
+                "LOCATION": "  swedencentral  ",
+                "APP_NAME": '  L\'inventaire "RH"  ',
+            }
+            result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(out_file.read_text(encoding="utf-8"), 'swedencentral|L\'inventaire "RH"')
+
 
 if __name__ == "__main__":
     unittest.main()
