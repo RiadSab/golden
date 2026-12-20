@@ -30,6 +30,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import logging
+import math
 import re
 import statistics
 import time
@@ -347,7 +348,10 @@ class Engine:
             for field, value in (earlier.values if earlier else {}).items():
                 lines.append(f"Déjà compris : {fields.get(field, field)} = {value}")
         elif state == "waiting-llm":
-            lines.append("Le service d'analyse IA ne répond pas ; je réessaie automatiquement toutes les 30 secondes.")
+            lines.append(
+                "Le service d'analyse IA ne répond pas ; je réessaie automatiquement "
+                f"environ toutes les {self._llm_retry_seconds()} secondes."
+            )
         elif state == "queued":
             if detail.get("decision") in ("wait-for-duplicate", "wait-for-decommission") and detail.get("of"):
                 lines.append(
@@ -868,6 +872,13 @@ class Engine:
             if where:
                 found[label] = where
         return found
+
+    def _llm_retry_seconds(self) -> int:
+        """How often a waiting-llm ticket really gets a new LLM call during an outage.
+        Each cycle retries it, except while the circuit breaker is open: the first
+        cycle after the cooldown then retries, fails and opens the breaker again."""
+        poll = max(1, self.cfg.poll_seconds)
+        return poll * max(1, math.ceil(self.extractor.cooldown_seconds / poll))
 
     def _can_destroy(self, t: Ticket) -> bool:
         return bool(t.app_slug) and self.cfg.destroy_pipeline_id is not None

@@ -358,6 +358,11 @@ class Extractor:
     def circuit_open(self) -> bool:
         return self._llm is not None and self._clock() < self._open_until
 
+    @property
+    def cooldown_seconds(self) -> float:
+        """How long the circuit breaker stays open once it trips (0 = never opens)."""
+        return self._cooldown_seconds
+
     def extract(self, ticket_text: str) -> Extraction:
         if self._llm is None:
             return rule_based_extract(ticket_text)

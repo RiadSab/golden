@@ -1263,6 +1263,30 @@ class WhyTests(EngineTestCase):
         self.assertIn("agent:deploying", self.state(1))
         self.assertFalse(any("Voici pourquoi" in c for c in self.devops.comment_texts(1)))
 
+    def test_waiting_llm_explanation_uses_configured_poll_seconds(self):
+        llm = FakeLlm(error=LlmError("down"))
+        self.engine = self.make_engine(extractor=Extractor(llm, cooldown_seconds=0), poll_seconds=45)
+        self.devops.add_ticket(1, "Demande", "Merci de déployer l'application Inventaire en Suède pour golden.")
+        self.cycle()
+        self.devops.human_comment(1, "Pourquoi ?")
+        self.cycle()
+        self.assertIn("toutes les 45 secondes", self.devops.comment_texts(1)[-1])
+
+    def test_waiting_llm_explanation_counts_the_circuit_breaker_cooldown(self):
+        # The breaker blocks new LLM calls for 60 s: with a 45 s poll the next try
+        # is the second cycle, 90 s later, not 45 s.
+        for poll, expected in ((45, 90), (30, 60), (90, 90)):
+            with self.subTest(poll=poll):
+                self.devops = FakeDevOps()
+                llm = FakeLlm(error=LlmError("down"))
+                extractor = Extractor(llm, cooldown_seconds=60.0, clock=lambda: 0.0)
+                self.engine = self.make_engine(extractor=extractor, poll_seconds=poll)
+                self.devops.add_ticket(1, "Demande", "Merci de déployer l'application Inventaire en Suède pour golden.")
+                self.cycle()
+                self.devops.human_comment(1, "Pourquoi ?")
+                self.cycle()
+                self.assertIn(f"environ toutes les {expected} secondes", self.devops.comment_texts(1)[-1])
+
 
 class EvidenceInMessagesTests(EngineTestCase):
     def test_question_and_deployment_show_where_values_were_read(self):
