@@ -91,6 +91,15 @@ stages:
             env:
               ANSIBLE_CONFIG: $(Build.SourcesDirectory)/ansible/ansible.cfg
 
+          - template: templates/conftest.yml
+
+          - bash: |
+              set -euo pipefail
+              conftest fmt --check policy
+              conftest verify --no-color --policy policy/terraform
+              conftest test --no-color --policy policy/terraform policy/terraform/fixtures/plan-ok.json
+            displayName: Policy tests (conftest)
+
           - bash: |
               if command -v ansible-lint > /dev/null; then
                 cd ansible && ansible-lint site.yml

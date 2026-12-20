@@ -1,0 +1,28 @@
+# conftest (policy as code on the Terraform plan): pinned release, checksum
+# verified, cached in the agent's tools folder, then put on the PATH.
+parameters:
+  - name: version
+    type: string
+    default: "0.71.1"
+  - name: sha256
+    type: string
+    default: c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985
+
+steps:
+  - bash: |
+      set -euo pipefail
+      dir="$(Agent.ToolsDirectory)/conftest/$CONFTEST_VERSION"
+      if [ ! -x "$dir/conftest" ]; then
+        archive="$(Agent.TempDirectory)/conftest.tar.gz"
+        curl -fsSL -o "$archive" \
+          "https://github.com/open-policy-agent/conftest/releases/download/v${CONFTEST_VERSION}/conftest_${CONFTEST_VERSION}_Linux_x86_64.tar.gz"
+        echo "$CONFTEST_SHA256  $archive" | sha256sum -c -
+        mkdir -p "$dir"
+        tar -xzf "$archive" -C "$dir" conftest
+      fi
+      echo "##vso[task.prependpath]$dir"
+      "$dir/conftest" --version
+    displayName: Install conftest ${{ parameters.version }}
+    env:
+      CONFTEST_VERSION: ${{ parameters.version }}
+      CONFTEST_SHA256: ${{ parameters.sha256 }}
