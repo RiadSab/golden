@@ -158,13 +158,52 @@ def progress(stages: list, now: datetime, *, remaining_min: float | None, result
     return f"<br><br><b>Avancement</b> (mis à jour automatiquement) :<ul>{items}</ul>{status}"
 
 
-def deployed(run_url: str, run_id: int, ref: str | None) -> str:
-    """Posted only once the agent itself has seen the application answer."""
+def receipt(
+    run_url: str,
+    run_id: int,
+    ref: str | None,
+    *,
+    slug: str,
+    location: str,
+    stages: list,
+    ticket_created: str | None,
+    now: datetime,
+) -> str:
+    """Final message once the agent has seen the application answer: what was
+    deployed, how long it took against the 45 minute target, what was checked."""
+    rows = [
+        f"Application <code>{escape(slug)}</code> : 1 VM Standard_D2als_v6 et son réseau, "
+        f"région {region_label(location)}"
+    ]
+    total = minutes_between(ticket_created, now)
+    if total is not None:
+        verdict = "objectif tenu" if total <= 45 else "objectif dépassé"
+        rows.append(
+            f"Délai : adresses publiées {fmt_minutes(total)} après la création du ticket (objectif 45 min : {verdict})"
+        )
+    timed = []
+    for name, label in STEPS:
+        stage = next((s for s in stages if s.name == name), None)
+        took = minutes_between(stage.start, stage.finish) if stage else None
+        if took is not None:
+            timed.append(f"{label.split(' (')[0]} {fmt_minutes(took)}")
+    if timed:
+        rows.append("Durée des étapes : " + " · ".join(escape(t, quote=False) for t in timed))
+    passed = {s.name for s in stages if s.result in ("succeeded", "succeededWithIssues")}
+    checks = []
+    if "Validate" in passed:
+        checks.append("tests unitaires du backend et validation Terraform")
+    if "Verify" in passed:
+        checks.append("page d'accueil, <code>/health</code> et création/lecture/suppression d'un article (pipeline)")
+    checks.append("page d'accueil et <code>/health</code> revérifiés par l'agent juste avant cette publication")
+    rows.append("Contrôles réussis : " + " ; ".join(checks))
+    items = "".join(f"<li>{row}</li>" for row in rows)
     return (
         "Déploiement terminé. J'ai vérifié moi-même que l'application répond (page d'accueil, et "
         "<code>/health</code> : status ok, database ok). "
         f"Détails : {_link(run_url, f'pipeline run #{run_id}')}."
-        "<br>Pour supprimer l'application et libérer ses ressources, il suffit de fermer ce ticket." + _footer(ref)
+        f"<br><br><b>Reçu de déploiement</b><ul>{items}</ul>"
+        "Pour supprimer l'application et libérer ses ressources, il suffit de fermer ce ticket." + _footer(ref)
     )
 
 

@@ -1000,6 +1000,22 @@ class ProgressTests(EngineTestCase):
         self.assertIn("✅ Contrôles avant déploiement", text)
         self.assertIn(AGENT_MARK, text)
 
+    def test_receipt_after_the_urls(self):
+        self.start()
+        verify = Stage("Verify", "Verify", "completed", "succeeded", "2026-12-20T03:25:49Z", "2026-12-20T03:25:59Z", 4)
+        self.devops.stages[100] = self.stages(verify)
+        self.devops.finish(100, front="http://20.1.2.3", api="http://20.1.2.3:8000")
+        self.cycle()
+        comments = self.devops.comment_texts(1)
+        self.assertIn("Pipeline terminé", comments[0])
+        self.assertEqual(comments[1], "<pre>\nFRONT_URL=http://20.1.2.3\nAPI_URL=http://20.1.2.3:8000\n</pre>")
+        receipt = comments[2]
+        self.assertIn("Reçu de déploiement", receipt)
+        self.assertIn("6,5 min après la création du ticket (objectif 45 min : objectif tenu)", receipt)
+        self.assertIn("Création de l'infrastructure Azure 1,5 min", receipt)
+        self.assertIn("création/lecture/suppression d'un article", receipt)
+        self.assertEqual(len(comments), 3)
+
     def test_estimate_from_earlier_runs(self):
         done = Run(90, "deploy-x-t9-1", "completed", "succeeded", "", "2026-12-20T02:00:00Z", "2026-12-20T02:12:00Z")
         self.devops.runs[90] = (1, done)
@@ -1016,4 +1032,4 @@ class ProgressTests(EngineTestCase):
         self.devops.finish(100, front="http://20.1.2.3", api="http://20.1.2.3:8000")
         self.cycle()
         self.assertIn("agent:deployed", self.state(1))
-        self.assertIn("Déploiement terminé", self.devops.comment_texts(1)[-1])
+        self.assertIn("Reçu de déploiement", self.devops.comment_texts(1)[-1])

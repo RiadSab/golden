@@ -450,7 +450,7 @@ class Engine:
             run_id = found.id
 
         run = self.devops.get_run(self.cfg.deploy_pipeline_id, run_id)
-        self._show_progress(t, run)
+        stages = self._show_progress(t, run)
         if not run.completed:
             return  # also when closed: canceling the run would skip its Cleanup stage
 
@@ -514,7 +514,19 @@ class Engine:
             return
         self._unhealthy_since.pop(key, None)
         self.comment(t, messages.urls(front, api))
-        self.comment(t, messages.deployed(run.web_url, run.id, t.last_agent_fingerprint()))
+        self.comment(
+            t,
+            messages.receipt(
+                run.web_url,
+                run.id,
+                t.last_agent_fingerprint(),
+                slug=t.app_slug or "",
+                location=self.cfg.azure_location,
+                stages=stages,
+                ticket_created=t.fields.get("System.CreatedDate"),
+                now=self._now(),
+            ),
+        )
         if self.set_state(t, "deployed"):
             log_decision(t.id, "publish-urls", to="deployed", slug=t.app_slug, run=run.id)
 
