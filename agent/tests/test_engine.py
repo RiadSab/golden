@@ -173,6 +173,70 @@ class MissingInfoTests(EngineTestCase):
         self.assertEqual(self.deploy_runs(), [])
         self.assertIn("agent:waiting-info", self.state(1))
 
+    def _asked_for_region(self, description, app_name="Inventaire Test"):
+        """A ticket whose app the LLM read, and the question asking for its region."""
+        llm = FakeLlm(Extraction(app_name=app_name, region=None, team="golden"))
+        self.engine = self.make_engine(extractor=Extractor(llm))
+        self.devops.add_ticket(1, "App deployment", description)
+        self.cycle()
+        self.assertIn("agent:waiting-info", self.state(1))
+        return llm
+
+    def test_prose_correction_after_the_question_is_not_overridden_by_memory(self):
+        llm = self._asked_for_region("Merci de déployer l'application Inventaire Test.<br>Équipe : golden")
+        llm.error = LlmFilteredError("blocked")
+        self.devops.human_comment(1, "Finalement c'est Inventaire Prod qu'il faut.<br>Région : Sweden Central")
+        self.cycle()
+        self.assertEqual(self.deploy_runs(), [])
+        self.assertIn("agent:waiting-info", self.state(1))
+        question = self.devops.comment_texts(1)[-1]
+        self.assertIn("a refusé le texte libre", question)
+        self.assertIn("Application : <i>non trouvé</i>", question)
+
+    def test_label_left_open_after_the_question_is_not_filled_by_memory(self):
+        llm = self._asked_for_region("Merci de déployer l'application Inventaire Test.<br>Équipe : golden")
+        llm.error = LlmFilteredError("blocked")
+        self.devops.human_comment(1, "Application : à confirmer<br>Région : Sweden Central")
+        self.cycle()
+        self.assertEqual(self.deploy_runs(), [])
+
+    def test_greetings_around_label_lines_still_use_memory(self):
+        llm = self._asked_for_region("Merci de déployer l'application Inventaire Test.<br>Équipe : golden")
+        llm.error = LlmFilteredError("blocked")
+        self.devops.human_comment(1, "Bonjour,<br>Région : Sweden Central<br>Merci !")
+        self.cycle()
+        self.assertEqual([r["appSlug"] for r in self.deploy_runs()], ["inventaire-test"])
+
+    def test_llm_outage_waits_instead_of_using_memory(self):
+        llm = self._asked_for_region("Merci de déployer l'application Inventaire Test.<br>Équipe : golden")
+        llm.error = LlmError("connection refused")
+        self.devops.human_comment(1, "Région : Sweden Central")
+        self.cycle()
+        self.assertEqual(self.deploy_runs(), [])
+        self.assertIn("agent:waiting-llm", self.state(1))
+
+    def test_not_found_in_the_latest_question_is_not_revived_from_an_older_one(self):
+        llm = self._asked_for_region("Merci de déployer l'application Inventaire Test.<br>Équipe : golden")
+        llm.result = Extraction(app_name=None, region=None, team="golden")
+        self.devops.human_comment(1, "Oubliez ce nom, je vous donne le bon plus tard.")
+        self.cycle()
+        self.assertIn("Application : <i>non trouvé</i>", self.devops.comment_texts(1)[-1])
+
+        llm.error = LlmFilteredError("blocked")
+        self.devops.human_comment(1, "Région : Sweden Central")
+        self.cycle()
+        self.assertEqual(self.deploy_runs(), [])
+        self.assertIn("agent:waiting-info", self.state(1))
+
+    def test_earlier_value_only_found_inside_another_word_is_not_kept(self):
+        # The LLM's "Stock" passed grounding as part of "stockage"; memory needs the whole name.
+        llm = self._asked_for_region("Il faut un stockage de 10 Go.<br>Équipe : golden", app_name="Stock")
+        llm.error = LlmFilteredError("blocked")
+        self.devops.human_comment(1, "Région : Sweden Central")
+        self.cycle()
+        self.assertEqual(self.deploy_runs(), [])
+        self.assertIn("agent:waiting-info", self.state(1))
+
     def test_s4_answer_by_editing_the_description_resumes(self):
         self.devops.add_ticket(1, "Déploiement", NO_REGION)
         self.cycle()
@@ -1184,7 +1248,7 @@ class EvidenceInMessagesTests(EngineTestCase):
         self.cycle()
         t = Ticket.from_api(self.devops.get_work_items([1])[0])
         t.comments = [Comment.from_api(c, agent_ids={AGENT_ID}) for c in self.devops.get_comments(1)]
-        self.assertEqual(t.earlier_understanding(), {"app_name": "Inventaire", "team": "golden"})
+        self.assertEqual(t.earlier_understanding().values, {"app_name": "Inventaire", "team": "golden"})
 
 
 class PrivacyTests(EngineTestCase):

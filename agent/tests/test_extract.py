@@ -10,6 +10,7 @@ from agent.extract import (
     LlmExtractor,
     LlmFilteredError,
     build_messages,
+    labelled_fields,
     parse_llm_json,
     rule_based_extract,
 )
@@ -48,6 +49,22 @@ class DatasetTests(unittest.TestCase):
                     )
                 decision = "deploy" if validate(got, location="swedencentral", team_name="golden").ok else "ask"
                 self.assertEqual(decision, case["decision"])
+
+
+class LabelledFieldsTests(unittest.TestCase):
+    def test_label_lines_and_greetings_only(self):
+        self.assertEqual(labelled_fields("Région : Sweden Central"), {"region"})
+        self.assertEqual(
+            labelled_fields("Bonjour,\n- **Application :** Stock\nRégion : X, Équipe : golden\n\nMerci !"),
+            {"app_name", "region", "team"},
+        )
+        self.assertEqual(labelled_fields("Application : à confirmer"), {"app_name"})
+        self.assertEqual(labelled_fields(""), set())
+
+    def test_free_text_is_none(self):
+        self.assertIsNone(labelled_fields("Finalement c'est Inventaire Prod.\nRégion : Sweden Central"))
+        self.assertIsNone(labelled_fields("Région : Sweden Central\nJean Dupont"))
+        self.assertIsNone(labelled_fields("Pour la région : Sweden Central"))
 
 
 class ParseTests(unittest.TestCase):

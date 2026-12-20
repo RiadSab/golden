@@ -39,11 +39,11 @@ from datetime import UTC, datetime
 from . import messages
 from .config import Config
 from .devops import DevOpsClient, Run, build_holders_wiql, build_wiql
-from .extract import Extractor
+from .extract import Extractor, labelled_fields
 from .httpclient import HttpClient, HttpError
 from .logs import log_decision
 from .ticket import Comment, Ticket, html_to_text, parse_ref, redact_personal
-from .validate import DeploymentRequest, Extraction, evidence, is_grounded, validate
+from .validate import DeploymentRequest, Extraction, evidence, is_written, validate
 
 log = logging.getLogger(__name__)
 
@@ -343,7 +343,8 @@ class Engine:
             problems = [fields.get(p.split(":")[0], p) for p in detail.get("problems", [])]
             missing = ", ".join(problems) if problems else "une information"
             lines.append(f"J'attends {missing} : sans cela je ne déploie rien.")
-            for field, value in t.earlier_understanding().items():
+            earlier = t.earlier_understanding()
+            for field, value in (earlier.values if earlier else {}).items():
                 lines.append(f"Déjà compris : {fields.get(field, field)} = {value}")
         elif state == "waiting-llm":
             lines.append("Le service d'analyse IA ne répond pas ; je réessaie automatiquement toutes les 30 secondes.")
@@ -809,18 +810,36 @@ class Engine:
         return still
 
     def _extract(self, t: Ticket) -> Extraction:
-        """Read the ticket. When only the rule-based fallback could read it, keep the
-        values understood earlier that it missed, as long as they are still written
-        in the ticket. A real LLM reading is trusted as is: a null there may be a
-        requester's correction."""
+        """Read the ticket. When the LLM answered but could not read it (filtered,
+        unusable answer), fill the fields the rule-based fallback missed with what
+        our latest question understood, only if:
+
+        - the text that question answered is unchanged (its réf. still matches);
+        - the requester wrote nothing since but "label : value" lines, so no
+          sentence the rules cannot read may have corrected a value, and none of
+          those lines names the field (an "Application : à confirmer" stays open);
+        - the value is still written, as a whole, in the ticket.
+
+        Never during an outage (llm_failed): the ticket waits for the LLM instead.
+        A real LLM reading is trusted as is: a null there may be a requester's
+        correction."""
         text = redact_personal(t.extraction_text())  # never send contact details to the LLM
         extraction = self.extractor.extract(text)
-        if extraction.source == "llm":
+        if extraction.source == "llm" or extraction.llm_failed:
             return extraction
+        earlier = t.earlier_understanding()
+        if earlier is None:
+            return extraction
+        answered: set[str] = set()
+        for comment in earlier.later_comments:
+            fields = labelled_fields(comment.unquoted_text)
+            if fields is None:
+                return extraction
+            answered |= fields
         kept = {
             field: value
-            for field, value in t.earlier_understanding().items()
-            if getattr(extraction, field) is None and is_grounded(value, text)
+            for field, value in earlier.values.items()
+            if field not in answered and getattr(extraction, field) is None and is_written(value, text)
         }
         if not kept:
             return extraction

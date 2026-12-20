@@ -223,6 +223,35 @@ def rule_based_extract(text: str) -> Extraction:
     return Extraction(**found, source="rules")
 
 
+# A "label : value" pair at the start of a line or after a separator ("Région : X, Équipe : Y").
+_LABEL_AT = {
+    name: re.compile(rf"(?i)(?:^|[,;|]){_HS}[-*•]?{_HS}[*_]{{0,2}}{label}[*_]{{0,2}}{_HS}[:=]")
+    for name, label in _LABELS.items()
+}
+_LABEL_LINE = re.compile(rf"(?i)^[-*•]?{_HS}[*_]{{0,2}}(?:{'|'.join(_LABELS.values())})[*_]{{0,2}}{_HS}[:=]")
+# Lines with nothing to read in them.
+_COURTESY = re.compile(
+    r"(?i)^(?:bonjour|bonsoir|hello|salut|merci(?:\s+beaucoup|\s+d['’]avance)?|cordialement|bien\s+cordialement"
+    r"|bonne\s+journ[ée]e)[\s,.!]*$"
+)
+
+
+def labelled_fields(text: str) -> set[str] | None:
+    """Fields named by the "label : value" lines of a text, when it holds nothing
+    else: only such lines, greetings and blank lines. None as soon as one line is
+    free text, which the rule-based parser cannot read and which may change a value.
+    """
+    fields: set[str] = set()
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or _COURTESY.match(line):
+            continue
+        if not _LABEL_LINE.match(line):
+            return None
+        fields |= {name for name, pattern in _LABEL_AT.items() if pattern.search(line)}
+    return fields
+
+
 def ground(extraction: Extraction, ticket_text: str) -> Extraction:
     """Drop every value the LLM returned that is not written in the ticket.
 

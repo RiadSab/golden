@@ -249,6 +249,20 @@ def evidence(value: str | None, text: str, limit: int = 90) -> str | None:
     return None
 
 
+def _words(text: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9]+", _to_ascii(text).lower()))
+
+
+def is_written(value: str | None, text: str) -> bool:
+    """Whether the value is written in the text as a whole: its words, in order, as
+    whole words (accents, case, spacing and punctuation ignored).
+
+    Stricter than is_grounded: "Stock" is not written in "un stockage".
+    """
+    phrase = _words(value or "")
+    return bool(phrase) and f" {phrase} " in f" {_words(text)} "
+
+
 def normalize_region(raw: str | None) -> str | None:
     if not raw:
         return None

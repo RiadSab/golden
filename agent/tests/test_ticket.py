@@ -90,6 +90,35 @@ class ContentTests(unittest.TestCase):
         t.comments.append(Comment(3, "Région : Sweden Central", ""))
         self.assertNotEqual(t.fingerprint(), before)
 
+    def _questioned(self):
+        t = ticket()
+        t.comments = []
+        ref = t.fingerprint()
+        html = messages.missing_info(messages.Extraction("Inventaire", None, "golden"), [], ref)
+        t.comments.append(Comment(1, html_to_text(html), ""))
+        return t
+
+    def test_earlier_understanding_reads_the_latest_question(self):
+        t = self._questioned()
+        t.comments.append(Comment(2, "Région : Sweden Central", "", by_agent_identity=False))
+        earlier = t.earlier_understanding()
+        self.assertEqual(earlier.values, {"app_name": "Inventaire", "team": "golden"})
+        self.assertEqual([c.id for c in earlier.later_comments], [2])
+
+    def test_earlier_understanding_is_none_once_the_answered_text_changed(self):
+        t = self._questioned()
+        t.fields["System.Description"] = "<div>Application : Paie</div>"
+        self.assertIsNone(t.earlier_understanding())
+        self.assertIsNone(ticket().earlier_understanding())  # no question at all
+
+    def test_not_found_in_the_latest_question_hides_older_values(self):
+        t = self._questioned()
+        human = Comment(2, "Oubliez ce nom.", "", by_agent_identity=False)
+        t.comments.append(human)
+        html = messages.missing_info(messages.Extraction(None, None, "golden"), [], t.fingerprint())
+        t.comments.append(Comment(3, html_to_text(html), ""))
+        self.assertEqual(t.earlier_understanding().values, {"team": "golden"})
+
     def test_reference_and_urls_are_read_back_from_our_comments(self):
         t = ticket()
         t.comments = [

@@ -58,6 +58,10 @@ _MISSING_HEADER = "Ce qu'il manque"
 _UNDERSTOOD_LABELS = {"app_name": "Application", "region": "Région", "team": "Équipe"}
 
 
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+
+
 class _TextExtractor(HTMLParser):
     BLOCKS = {"br", "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "pre", "ul", "ol", "table", "blockquote"}
 
@@ -195,6 +199,14 @@ class Comment:
 
 
 @dataclass
+class EarlierUnderstanding:
+    """What our latest "missing information" question understood (Ticket.earlier_understanding)."""
+
+    values: dict[str, str]  # field -> value, only those it found
+    later_comments: list[Comment]  # the requester's comments posted after it
+
+
+@dataclass
 class Ticket:
     id: int
     rev: int
@@ -305,11 +317,13 @@ class Ticket:
     def agent_comments(self) -> list[Comment]:
         return [c for c in (self.comments or []) if c.is_agent]
 
-    def _full_text(self) -> str:
-        """Ticket text and the requester's comments only.
+    def _full_text(self, human_comments: list[Comment] | None = None) -> str:
+        """Ticket text and the requester's comments only (all of them by default).
 
         No names, e-mails, dates or other fields (data minimization).
         """
+        if human_comments is None:
+            human_comments = self.human_comments
         parts = [f"Titre : {self.title}"]
         for name in TEXT_FIELDS[1:]:
             text = html_to_text(self.fields.get(name))
@@ -319,7 +333,7 @@ class Ticket:
             if name.startswith("Custom.") and isinstance(value, (str, int, float)) and str(value).strip():
                 label = name.split(".", 1)[1]
                 parts.append(f"{label} : {html_to_text(str(value))}")
-        for i, comment in enumerate(self.human_comments, start=1):
+        for i, comment in enumerate(human_comments, start=1):
             parts.append(f"Commentaire {i} : {comment.unquoted_text or QUOTE_ONLY}")
         return "\n\n".join(parts)
 
@@ -340,29 +354,43 @@ class Ticket:
 
         Computed on the full text, so a new comment on a long ticket is never missed.
         """
-        return hashlib.sha256(self._full_text().encode("utf-8")).hexdigest()[:12]
+        return _digest(self._full_text())
 
-    def earlier_understanding(self) -> dict[str, str]:
-        """Values listed under "Ce que j'ai compris" in our earlier questions, newest first.
+    def earlier_understanding(self) -> EarlierUnderstanding | None:
+        """What our latest "missing information" question listed under "Ce que j'ai
+        compris", and the requester's comments posted after it.
 
         Lets the agent keep what it already read when a later reading fails (for
-        example when the LLM endpoint refuses the ticket). The caller must still
-        check that each value is written in the current ticket text.
+        example when the LLM endpoint refuses the ticket). Only the latest question
+        counts: "non trouvé" there means missing, even if an older question had a
+        value, and a value cut for display ("…") is left out.
+
+        None when there is no such question, or when the text it answered (title,
+        fields, the comments before it) has changed since: its réf. no longer
+        matches, so what it understood may no longer be what the ticket says.
         """
-        found: dict[str, str] = {}
-        for comment in reversed(self.agent_comments):
-            if _UNDERSTOOD_HEADER not in comment.text:
-                continue
-            section = comment.text.split(_UNDERSTOOD_HEADER, 1)[1].split(_MISSING_HEADER, 1)[0]
-            for field, label in _UNDERSTOOD_LABELS.items():
-                if field in found:
-                    continue
-                m = re.search(rf"(?m)^\s*{label}\s*:\s*(.+?)\s*$", section)
-                value = m.group(1).strip() if m else ""
-                # "non trouvé" means missing; "…" means the value was cut for display.
-                if value and value.lower() != "non trouvé" and not value.endswith("…"):
-                    found[field] = value
-        return found
+        comments = self.comments or []
+        questions = [i for i, c in enumerate(comments) if c.is_agent and _UNDERSTOOD_HEADER in c.text]
+        if not questions:
+            return None
+        index = questions[-1]
+        question = comments[index]
+        ref = _REF.search(question.text)
+        # The same comments as the fingerprint: those that belong to the request.
+        request = {id(c) for c in self.human_comments}
+        answered = [c for c in comments[:index] if id(c) in request]
+        if not ref or _digest(self._full_text(answered)) != ref.group(1):
+            return None
+
+        values: dict[str, str] = {}
+        section = question.text.split(_UNDERSTOOD_HEADER, 1)[1].split(_MISSING_HEADER, 1)[0]
+        for field, label in _UNDERSTOOD_LABELS.items():
+            m = re.search(rf"(?m)^\s*{label}\s*:\s*(.+?)\s*$", section)
+            value = m.group(1).strip() if m else ""
+            if value and value.lower() != "non trouvé" and not value.endswith("…"):
+                values[field] = value
+        later = [c for c in comments[index + 1 :] if id(c) in request]
+        return EarlierUnderstanding(values, later)
 
     def last_agent_fingerprint(self) -> str | None:
         for comment in reversed(self.agent_comments):

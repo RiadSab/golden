@@ -5,6 +5,7 @@ from agent.validate import (
     Extraction,
     evidence,
     is_grounded,
+    is_written,
     normalize_region,
     normalize_team,
     slugify,
@@ -80,6 +81,17 @@ class GroundingTests(unittest.TestCase):
         self.assertFalse(is_grounded("West Europe", text))
         self.assertFalse(is_grounded("", text))
         self.assertFalse(is_grounded("---", text))
+
+    def test_written_needs_the_whole_value_as_words(self):
+        text = "Merci de déployer l'application Inventaire-Test. Il faut un stockage de 10 Go."
+        self.assertTrue(is_written("Inventaire Test", text))
+        self.assertTrue(is_written("inventaire-test", text))
+        self.assertTrue(is_grounded("Stock", text))  # inside "stockage": enough for grounding
+        self.assertFalse(is_written("Stock", text))
+        self.assertFalse(is_written("Test Inventaire", text))  # words out of order
+        self.assertFalse(is_written("", text))
+        self.assertFalse(is_written(None, text))
+        self.assertFalse(is_written("---", text))
 
 
 class TeamTests(unittest.TestCase):
