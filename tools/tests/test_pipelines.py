@@ -129,3 +129,26 @@ class DestroyScriptTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ConftestInstallTests(unittest.TestCase):
+    def test_conftest_install_refuses_a_wrong_download(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_curl = Path(tmp) / "curl"
+            # Writes whatever file it is asked for: the checksum cannot match.
+            fake_curl.write_text('#!/bin/sh\nwhile [ "$1" != "-o" ]; do shift; done\necho tampered > "$2"\n')
+            fake_curl.chmod(0o755)
+            script = (
+                bash_step("templates/conftest.yml", "conftest_")
+                .replace("$(Agent.ToolsDirectory)", f"{tmp}/tools")
+                .replace("$(Agent.TempDirectory)", tmp)
+            )
+            env = {
+                **os.environ,
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "CONFTEST_VERSION": "0.71.1",
+                "CONFTEST_SHA256": "c3f6b2a753bd56e377a1e51a95ae3e057f926f2e9139f7d5b5dfbbaf810f7985",
+            }
+            result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((Path(tmp) / "tools/conftest/0.71.1/conftest").exists())
