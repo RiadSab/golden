@@ -237,3 +237,65 @@ class CommentTests(unittest.TestCase):
         devops, _ = client((200, {"id": 9, "state": "completed", "createdDate": "a", "finishedDate": "b"}))
         run = devops.get_run(1, 9)
         self.assertEqual((run.created, run.finished), ("a", "b"))
+
+
+class PoolAndPipelineTests(unittest.TestCase):
+    def test_list_pool_agents_from_org_pool(self):
+        devops, rec = client(
+            (200, {"value": [{"id": 9, "name": "pool-equipe-golden"}]}),
+            (
+                200,
+                {
+                    "value": [
+                        {"id": 2, "name": "golden-laptop2", "status": "online", "enabled": True},
+                        {
+                            "id": 1,
+                            "name": "golden-7440",
+                            "status": "online",
+                            "enabled": True,
+                            "assignedRequest": {"requestId": 55},
+                            "version": "4.248.0",
+                        },
+                        {"id": 3, "name": "golden-disabled", "status": "online", "enabled": False},
+                    ]
+                },
+            ),
+        )
+        agents = devops.list_pool_agents("pool-equipe-golden")
+        self.assertIn("/_apis/distributedtask/pools?poolName=pool-equipe-golden", rec.requests[0].full_url)
+        self.assertEqual([a.name for a in agents], ["golden-7440", "golden-disabled", "golden-laptop2"])
+        self.assertEqual([(a.online, a.busy) for a in agents], [(True, True), (False, False), (True, False)])
+
+    def test_list_pool_agents_falls_back_to_project_queue_on_403(self):
+        devops, rec = client(
+            (403, b"forbidden"),
+            (200, {"value": [{"id": 4, "name": "pool-equipe-golden", "pool": {"id": 9}}]}),
+            (200, {"value": [{"id": 1, "name": "golden-7440", "status": "online", "enabled": True}]}),
+        )
+        agents = devops.list_pool_agents("pool-equipe-golden")
+        self.assertEqual(len(agents), 1)
+        self.assertTrue(agents[0].online)
+        self.assertIn("/_apis/distributedtask/queues?queueName=pool-equipe-golden", rec.requests[1].full_url)
+
+    def test_list_pool_agents_404_when_missing(self):
+        devops, _ = client((200, {"value": []}), (200, {"value": []}))
+        with self.assertRaises(HttpError) as ctx:
+            devops.list_pool_agents("no-such-pool")
+        self.assertEqual(ctx.exception.status, 404)
+
+    def test_get_pipeline_and_variable_groups(self):
+        devops, _ = client(
+            (200, {"id": 22, "name": "deploy"}),
+            (
+                200,
+                {
+                    "value": [
+                        {"id": 1, "name": "golden-azure", "variables": {"ARM_CLIENT_ID": {"value": "x"}}},
+                        {"id": 2, "name": "golden-azure-extra", "variables": {}},
+                    ]
+                },
+            ),
+        )
+        self.assertEqual(devops.get_pipeline(22)["name"], "deploy")
+        groups = devops.get_variable_groups("golden-azure")
+        self.assertEqual([g["id"] for g in groups], [1])

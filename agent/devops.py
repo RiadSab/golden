@@ -50,6 +50,22 @@ class Stage:
     order: int = 0
 
 
+@dataclass
+class PoolAgent:
+    """One self-hosted runner registered in an Azure Pipelines agent pool."""
+
+    id: int
+    name: str
+    status: str  # online | offline
+    enabled: bool
+    busy: bool = False
+    version: str = ""
+
+    @property
+    def online(self) -> bool:
+        return self.enabled and self.status.lower() == "online"
+
+
 def _quote_wiql(value: str) -> str:
     return value.replace("'", "''")
 
@@ -232,6 +248,56 @@ class DevOpsClient:
     def list_runs(self, pipeline_id: int) -> list[Run]:
         data = self._get(f"{self._base}/_apis/pipelines/{pipeline_id}/runs?{API}")
         return [self._run(r) for r in data.get("value", [])]
+
+    def get_pipeline(self, pipeline_id: int) -> dict:
+        return self._get(f"{self._base}/_apis/pipelines/{pipeline_id}?{API}") or {}
+
+    def get_variable_groups(self, group_name: str) -> list[dict]:
+        quoted = urllib.parse.quote(group_name)
+        data = self._get(f"{self._base}/_apis/distributedtask/variablegroups?groupName={quoted}&{API}")
+        return [g for g in ((data or {}).get("value") or []) if str(g.get("name") or "").lower() == group_name.lower()]
+
+    def list_pool_agents(self, pool_name: str) -> list[PoolAgent]:
+        """Self-hosted runners registered in pool_name (with online/offline and busy state)."""
+        quoted = urllib.parse.quote(pool_name)
+        pool_id: int | None = None
+        try:
+            pools = (self._get(f"{self.org_url}/_apis/distributedtask/pools?poolName={quoted}&{API}") or {}).get(
+                "value"
+            ) or []
+            for p in pools:
+                if str(p.get("name") or "").lower() == pool_name.lower():
+                    pool_id = int(p["id"])
+                    break
+        except HttpError as exc:
+            if exc.status not in (401, 403):
+                raise
+        if pool_id is None:
+            queues = (self._get(f"{self._base}/_apis/distributedtask/queues?queueName={quoted}&{API}") or {}).get(
+                "value"
+            ) or []
+            for q in queues:
+                if str(q.get("name") or "").lower() == pool_name.lower() and (q.get("pool") or {}).get("id"):
+                    pool_id = int(q["pool"]["id"])
+                    break
+        if pool_id is None:
+            raise HttpError(404, f"agent pool {pool_name!r} not found")
+        raw = self._get(
+            f"{self.org_url}/_apis/distributedtask/pools/{pool_id}/agents?includeAssignedRequest=true&{API}"
+        )
+        agents = [
+            PoolAgent(
+                id=int(a["id"]),
+                name=str(a.get("name") or f"agent-{a['id']}"),
+                status=str(a.get("status") or "offline"),
+                enabled=bool(a.get("enabled", True)),
+                busy=bool(a.get("assignedRequest")),
+                version=str(a.get("version") or ""),
+            )
+            for a in ((raw or {}).get("value") or [])
+            if isinstance(a, dict) and "id" in a
+        ]
+        return sorted(agents, key=lambda a: a.name.lower())
 
     def get_artifact_json(self, build_id: int, artifact: str, file_name: str) -> dict:
         meta = self._get(f"{self._base}/_apis/build/builds/{build_id}/artifacts?artifactName={artifact}&{API}")

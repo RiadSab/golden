@@ -20,7 +20,7 @@ If information is missing, it deploys nothing and asks for it, then resumes on i
 | `ansible/` | PostgreSQL, API (systemd), front + Nginx |
 | `policy/terraform/` | the brief's rules as Rego, checked by conftest on every plan before apply (`conftest verify --policy policy/terraform`) |
 | `pipelines/` | `deploy.yml`, `destroy.yml`, `ci.yml`, `hello.yml` |
-| `tools/` | agent service install, Terraform → Ansible bridge, LLM evaluation, ticket timeline (`python3 -m tools.timeline --serve 8765`) |
+| `tools/` | agent service + sleep-inhibitor guard, dual-laptop runner setup (`tools/install-runner.sh`), final-test preflight (`python3 -m tools.preflight`), Terraform → Ansible bridge, LLM evaluation, ticket timeline (`python3 -m tools.timeline --serve 8765`) |
 
 - Dev environment: `uv sync` (Python 3.12, locked in `uv.lock`), then `uv run pytest` for all tests.
   Without uv, the agent tests still run with `python3 -m unittest discover -s agent/tests -t .`

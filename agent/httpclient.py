@@ -77,6 +77,7 @@ class HttpClient:
         *,
         headers: dict[str, str] | None = None,
         json_body=None,
+        raw_body: bytes | None = None,
         content_type: str = "application/json",
         timeout: float = 30,
         retries: int | None = None,
@@ -86,6 +87,9 @@ class HttpClient:
         all_headers.update(headers or {})
         if json_body is not None:
             data = json.dumps(json_body).encode("utf-8")
+            all_headers["Content-Type"] = content_type
+        elif raw_body is not None:
+            data = raw_body
             all_headers["Content-Type"] = content_type
 
         attempts = 1 + (self._retries if retries is None else retries)
