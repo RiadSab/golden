@@ -55,7 +55,7 @@ def build(outputs: dict, env: dict[str, str], work_dir: Path) -> tuple[str, dict
 
     variables = {
         "app_slug": slug,
-        "app_name": env.get("APP_NAME") or slug,
+        "app_name": (env.get("APP_NAME") or "").strip() or slug,
         "app_version": env.get("APP_VERSION") or "1.0.0",
         "public_host": host,
         "fqdn": _value(outputs, "fqdn", default="") or "",
