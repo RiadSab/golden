@@ -1,14 +1,17 @@
 """Scenario tests of the decision engine (S1-S11 of the problem statement)."""
 
+import json
+import tempfile
 import unittest
 from datetime import UTC, datetime
+from pathlib import Path
 
 from agent import messages
 from agent.devops import Run, Stage
 from agent.engine import HEALTH_GRACE_SECONDS, Engine, check_health
 from agent.extract import Extractor, LlmAnswerError, LlmError, LlmFilteredError
 from agent.httpclient import HttpClient, HttpError, Response
-from agent.ticket import AGENT_MARK
+from agent.ticket import AGENT_MARK, Comment, Ticket
 from agent.validate import Extraction
 
 from .fakes import AGENT_ID, FakeDevOps, FakeLlm, make_config
@@ -1033,3 +1036,164 @@ class ProgressTests(EngineTestCase):
         self.cycle()
         self.assertIn("agent:deployed", self.state(1))
         self.assertIn("Reçu de déploiement", self.devops.comment_texts(1)[-1])
+
+    def test_edits_keep_the_evidence_even_after_a_restart(self):
+        self.start()
+        self.devops.stages[100] = self.stages()
+        self.cycle()
+        self.assertIn("Lu dans votre ticket :", self.devops.comments[1][0]["text"])
+        self.engine = self.make_engine()  # restart
+        configure = Stage("Configure", "Configure (Ansible)", "inProgress", None, "2026-12-20T03:22:41Z", None, 3)
+        self.devops.stages[100] = self.stages(configure)
+        self.cycle()
+        text = self.devops.comments[1][0]["text"]
+        self.assertIn("⏳ Installation de l'application", text)
+        self.assertIn("Région : « Région : Sweden Central » (description)", text)
+
+
+class PauseFileTests(EngineTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        super().setUp()
+
+    def make_engine(self, extractor=None, **cfg):
+        return super().make_engine(extractor, data_dir=Path(self.tmp.name), **cfg)
+
+    def test_nothing_happens_while_the_file_exists(self):
+        (Path(self.tmp.name) / "PAUSE").touch()
+        self.devops.add_ticket(1, "Déploiement", COMPLETE)
+        self.assertEqual(self.engine.run_cycle(), {"paused": 1})
+        self.assertEqual(self.devops.queued, [])
+        self.assertEqual(self.devops.comment_texts(1), [])
+        self.assertEqual(self.devops.tags(1), [])
+
+    def test_removing_the_file_resumes(self):
+        pause = Path(self.tmp.name) / "PAUSE"
+        pause.touch()
+        self.devops.add_ticket(1, "Déploiement", COMPLETE)
+        self.cycle()
+        pause.unlink()
+        self.cycle()
+        self.assertIn("agent:deploying", self.state(1))
+
+
+class HumanTakeoverTests(EngineTestCase):
+    def pause(self, ticket_id, on=True):
+        tags = [x for x in self.devops.tags(ticket_id) if x != "pause-agent"] + (["pause-agent"] if on else [])
+        self.devops.items[ticket_id]["fields"]["System.Tags"] = "; ".join(tags)
+        self.devops.items[ticket_id]["rev"] += 1
+
+    def test_tagged_ticket_gets_one_notice_and_nothing_else(self):
+        self.devops.add_ticket(1, "Déploiement", COMPLETE, tags=("pause-agent",))
+        self.cycle(3)
+        self.assertEqual(self.devops.queued, [])
+        comments = self.devops.comment_texts(1)
+        self.assertEqual(len(comments), 1)
+        self.assertIn("Un humain a pris la main", comments[0])
+        self.assertEqual(self.state(1), [])
+
+    def test_paused_during_deployment_keeps_its_slot_and_resumes(self):
+        self.devops.add_ticket(1, "Déploiement", COMPLETE)
+        self.cycle()
+        self.pause(1)
+        self.devops.finish(100)
+        self.cycle(2)
+        self.assertFalse(any("FRONT_URL" in c for c in self.devops.comment_texts(1)), "nothing posted while paused")
+        self.assertIn("agent:deploying", self.state(1))
+
+        self.devops.add_ticket(2, "Autre", COMPLETE.replace("Inventaire", "Stock"))
+        self.devops.add_ticket(3, "Encore", COMPLETE.replace("Inventaire", "Caisse"))
+        self.cycle()
+        self.assertIn("agent:queued", self.state(3), "the paused ticket still holds a slot")
+
+        self.pause(1, on=False)
+        self.cycle()
+        texts = self.devops.comment_texts(1)
+        self.assertIn("je reprends le suivi", texts[-3])
+        self.assertTrue(texts[-2].startswith("<pre>\nFRONT_URL="))
+        self.assertIn("agent:deployed", self.state(1))
+
+    def test_footer_tells_how_to_take_over(self):
+        self.devops.add_ticket(1, "Déploiement", NO_REGION)
+        self.cycle()
+        self.assertIn("ajouter l'étiquette « pause-agent »", self.devops.comment_texts(1)[0])
+
+
+class WhyTests(EngineTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        super().setUp()
+
+    def make_engine(self, extractor=None, **cfg):
+        return super().make_engine(extractor, data_dir=Path(self.tmp.name), **cfg)
+
+    def log(self, **entry):
+        with open(Path(self.tmp.name) / "decisions.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"ts": "2026-12-20T03:17:38+00:00", **entry}) + "\n")
+
+    def test_question_is_answered_once_and_never_reopens_the_request(self):
+        self.devops.add_ticket(1, "Déploiement", NO_REGION)
+        self.cycle()
+        self.log(ticket=1, decision="ask-missing-info", problems=["region:missing"])
+        self.devops.human_comment(1, "Pourquoi ?")
+        self.cycle(3)
+        comments = self.devops.comment_texts(1)
+        self.assertEqual(len(comments), 3, "question, why, answer: no second question")
+        self.assertIn("J'attends la région", comments[2])
+        self.assertIn("Déjà compris : le nom de l'application = Inventaire", comments[2])
+        self.assertIn("l'IA ne fait que lire le ticket", comments[2])
+        self.assertIn("agent:waiting-info", self.state(1))
+
+    def test_queued_ticket_names_who_holds_the_slots(self):
+        self.deploy_new_ticket(1)
+        self.deploy_new_ticket(2, app="Stock")
+        self.devops.add_ticket(3, "Déploiement", COMPLETE.replace("Inventaire", "Caisse"))
+        self.cycle()
+        self.devops.human_comment(3, "why?")
+        self.cycle()
+        self.assertIn("occupés par #1, #2", self.devops.comment_texts(3)[-1])
+
+    def test_other_comments_are_not_questions(self):
+        self.devops.add_ticket(1, "Déploiement", NO_REGION)
+        self.cycle()
+        self.devops.human_comment(1, "Région : Sweden Central<br>Pourquoi pas plus tôt ?")
+        self.cycle()
+        self.assertIn("agent:deploying", self.state(1))
+        self.assertFalse(any("Voici pourquoi" in c for c in self.devops.comment_texts(1)))
+
+
+class EvidenceInMessagesTests(EngineTestCase):
+    def test_question_and_deployment_show_where_values_were_read(self):
+        self.devops.add_ticket(1, "Déploiement", NO_REGION)
+        self.cycle()
+        question = self.devops.comment_texts(1)[0]
+        self.assertIn("Où je l’ai lu dans votre ticket :", question)
+        self.assertIn("Équipe : « Équipe : golden » (description)", question)
+        self.assertEqual(self.devops.items[1]["fields"].get("System.Tags", "").count("agent:waiting-info"), 1)
+
+        self.devops.human_comment(1, "Région : Sweden Central")
+        self.cycle()
+        started = self.devops.comment_texts(1)[-1]
+        self.assertIn("Lu dans votre ticket :", started)
+        self.assertIn("Région : « Région : Sweden Central » (commentaire 1)", started)
+
+    def test_earlier_understanding_still_reads_the_question(self):
+        self.devops.add_ticket(1, "Déploiement", NO_REGION)
+        self.cycle()
+        t = Ticket.from_api(self.devops.get_work_items([1])[0])
+        t.comments = [Comment.from_api(c, agent_ids={AGENT_ID}) for c in self.devops.get_comments(1)]
+        self.assertEqual(t.earlier_understanding(), {"app_name": "Inventaire", "team": "golden"})
+
+
+class PrivacyTests(EngineTestCase):
+    def test_llm_never_receives_contact_details(self):
+        llm = FakeLlm(Extraction(app_name="Inventaire", region="Sweden Central", team="golden"))
+        self.engine = self.make_engine(Extractor(llm))
+        self.devops.add_ticket(1, "Déploiement", COMPLETE + "<br>Contact : marie@exemple.fr, 07 11 22 33 44")
+        self.cycle()
+        self.assertTrue(llm.calls)
+        self.assertNotIn("marie@exemple.fr", llm.calls[0])
+        self.assertNotIn("07 11 22 33 44", llm.calls[0])
+        self.assertIn("agent:deploying", self.state(1))

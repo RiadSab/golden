@@ -222,6 +222,33 @@ def is_grounded(value: str | None, text: str) -> bool:
     return bool(words) and all(word in haystack for word in words)
 
 
+_PART = re.compile(r"^(Titre|Commentaire (\d+)) : ")
+
+
+def evidence(value: str | None, text: str, limit: int = 90) -> str | None:
+    """Where a value was read: the latest line of the ticket text that contains
+    all its words (as is_grounded checks), with the part it came from, e.g.
+    « Région : Sweden Central » (commentaire 1). None when no single line has it."""
+    if not value:
+        return None
+    words = re.findall(r"[a-z0-9]+", _to_ascii(value).lower())
+    if not words:
+        return None
+    for line in reversed([x.strip() for x in text.splitlines() if x.strip()]):
+        if not all(word in _compact(line) for word in words):
+            continue
+        part = _PART.match(line)
+        where = "description"
+        if part:
+            where = f"commentaire {part.group(2)}" if part.group(2) else "titre"
+            line = line[part.end() :]
+        if len(line) > limit:
+            at = max(0, _to_ascii(line).lower().find(words[0]) - limit // 3)
+            line = ("…" if at else "") + line[at : at + limit].strip() + "…"
+        return f"« {line} » ({where})"
+    return None
+
+
 def normalize_region(raw: str | None) -> str | None:
     if not raw:
         return None

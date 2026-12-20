@@ -35,6 +35,7 @@ _APP_TAG = re.compile(r"^agent:app-([a-z0-9-]+)$")
 _ATTEMPT_TAG = re.compile(r"^agent:attempt-(\d+)$")
 _AFTER_TAG = re.compile(r"^agent:after-(\d+)$")
 _REASON_TAG = re.compile(r"^agent:reason-([a-z]+)$")
+_WHY = re.compile(r"(?i)^\W*(pourquoi|why)\W*$")
 _REF = re.compile(r"r[ée]f\.\s*([0-9a-f]{12})")
 _URL_LINES = re.compile(r"^\s*FRONT_URL=(\S+)\s*\n\s*API_URL=(\S+)", re.MULTILINE)
 _URL_ONLY_COMMENT = re.compile(r"^\s*FRONT_URL=(\S+)\s*\n\s*API_URL=(\S+)\s*$")
@@ -126,6 +127,19 @@ def parse_ref(text: str) -> str | None:
     return m.group(1) if m else None
 
 
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# French numbers (06 12 34 56 78, +33 6 12 34 56 78) and other international ones (+44 20 7946 0958).
+_PHONE = re.compile(
+    r"(?<![\w.])(?:(?:\+|00)\d{1,3}[ .-]?\(?\d\)?(?:[ .-]?\d{2,4}){3,4}|0\d(?:[ .-]?\d{2}){4})(?![\w.])"
+)
+
+
+def redact_personal(text: str) -> str:
+    """Removes e-mail addresses and phone numbers: the LLM only needs the
+    application, the region and the team (data minimization)."""
+    return _PHONE.sub("[téléphone retiré]", _EMAIL.sub("[e-mail retiré]", text))
+
+
 @dataclass
 class Comment:
     id: int
@@ -146,6 +160,12 @@ class Comment:
             return False
         last = non_empty[-1]
         return not last.startswith(">") and AGENT_MARK in last
+
+    @property
+    def is_why(self) -> bool:
+        """A requester asking the agent to explain itself ("pourquoi ?"): a
+        question to the agent, not part of the request."""
+        return not self.is_agent and bool(_WHY.match(self.unquoted_text))
 
     @property
     def unquoted_text(self) -> str:
@@ -273,7 +293,13 @@ class Ticket:
 
     @property
     def human_comments(self) -> list[Comment]:
-        return [c for c in (self.comments or []) if not c.is_agent]
+        """The requester's comments that belong to the request (questions to the
+        agent such as "pourquoi ?" are left out, so asking never changes it)."""
+        return [c for c in (self.comments or []) if not c.is_agent and not c.is_why]
+
+    @property
+    def why_questions(self) -> list[Comment]:
+        return [c for c in (self.comments or []) if c.is_why]
 
     @property
     def agent_comments(self) -> list[Comment]:

@@ -10,12 +10,34 @@ from html import escape
 from .ticket import AGENT_MARK
 from .validate import DeploymentRequest, Extraction, Problem, clean_display, region_label
 
+# A human adds this tag to a ticket to take it over: the agent then leaves it alone.
+PAUSE_TAG = "pause-agent"
+
 
 def _footer(ref: str | None) -> str:
     ref_part = f" · réf. {ref}" if ref else ""
     return (
         f"<br><br><i>{AGENT_MARK} Message automatique de l'agent IA de l'équipe golden{ref_part}. "
-        "Un humain de l'équipe peut reprendre la main à tout moment.</i>"
+        f"Un humain peut reprendre la main à tout moment : il suffit d'ajouter l'étiquette "
+        f"« {PAUSE_TAG} » à ce ticket.</i>"
+    )
+
+
+PAUSED_NOTICE = "Un humain a pris la main sur ce ticket"
+
+
+def paused() -> str:
+    return (
+        f"{PAUSED_NOTICE} (étiquette « {PAUSE_TAG} ») : je n'y fais plus rien, ni commentaire, ni déploiement, "
+        "ni suppression. Un déploiement déjà lancé n'est pas interrompu : il peut être annulé dans Azure Pipelines. "
+        f"Retirez l'étiquette pour me rendre la main." + _footer(None)
+    )
+
+
+def resumed() -> str:
+    return (
+        f"L'étiquette « {PAUSE_TAG} » a été retirée : je reprends le suivi de ce ticket là où il en était."
+        + _footer(None)
     )
 
 
@@ -36,7 +58,15 @@ def _understood(ex: Extraction) -> str:
     )
 
 
-def missing_info(ex: Extraction, problems: list[Problem], ref: str) -> str:
+def _sources(sources: dict[str, str] | None, title: str) -> str:
+    """Where each value was read in the ticket (evidence for the requester)."""
+    if not sources:
+        return ""
+    items = "".join(f"<li>{label} : {escape(where, quote=False)}</li>" for label, where in sources.items())
+    return f"<b>{title}</b><ul>{items}</ul>"
+
+
+def missing_info(ex: Extraction, problems: list[Problem], ref: str, sources: dict[str, str] | None = None) -> str:
     items = "".join(f"<li>{p.message}</li>" for p in problems)
     blocked = (
         "Le service d'analyse a refusé le texte libre de ce ticket : je n'ai lu que les lignes de la forme "
@@ -48,6 +78,7 @@ def missing_info(ex: Extraction, problems: list[Problem], ref: str) -> str:
         "Bonjour, j'ai bien reçu votre demande de déploiement, mais je ne peux pas encore la traiter."
         f"<br><br><b>Ce que j'ai compris :</b>{_understood(ex)}"
         f"<b>Ce qu'il manque ou ce qui pose problème :</b><ul>{items}</ul>"
+        f"{_sources(sources, 'Où je l’ai lu dans votre ticket :')}"
         f"{blocked}"
         "Merci de compléter le ticket (description ou nouveau commentaire). "
         "Je reprendrai automatiquement dès votre réponse. <b>Rien n'a été déployé.</b>" + _footer(ref)
@@ -63,6 +94,7 @@ def deploy_started(
     previous_url: str = "",
     previous_id: int | None = None,
     progress: str = "",
+    sources: dict[str, str] | None = None,
 ) -> str:
     """The deployment comment. progress: the live checklist, edited in place
     by the agent while the pipeline runs (see progress())."""
@@ -80,6 +112,7 @@ def deploy_started(
         f"<li>Équipe : {escape(req.team)}</li>"
         "<li>Ressources : 1 VM Standard_D2als_v6 et son réseau (Terraform), configurée par Ansible</li>"
         "</ul>"
+        f"{_sources(sources, 'Lu dans votre ticket :')}"
         f"Suivi : {_link(run_url, f'pipeline run #{run_id}')}. "
         "Je publierai ici les adresses de l'application dès qu'elle aura passé ses vérifications."
         + progress
@@ -317,4 +350,21 @@ def decommission_failed(slug: str, run_url: str, run_id: int, ref: str) -> str:
         f"La suppression de <code>{escape(slug)}</code> a échoué trois fois ({_link(run_url, f'run #{run_id}')}). "
         "Ses ressources Azure existent peut-être encore : elles restent comptées dans le quota de 2 VM. "
         "L'équipe golden doit intervenir ; un commentaire sur ce ticket relancera la suppression." + _footer(ref)
+    )
+
+
+ANSWERED_QUESTIONS = "réponse aux questions n°"
+
+
+def why(lines: list[str], question_ids: list[int]) -> str:
+    """Answer to "pourquoi ?": the current situation and how the agent decides.
+    Built from the ticket's state and the decision log, never by the LLM."""
+    items = "".join(f"<li>{escape(line, quote=False)}</li>" for line in lines)
+    ids = ", ".join(str(i) for i in question_ids)
+    return (
+        f"Voici pourquoi ce ticket en est là ({ANSWERED_QUESTIONS}{ids}) :<ul>{items}</ul>"
+        "Comment je décide : l'IA ne fait que lire le ticket (nom de l'application, région, équipe). "
+        "Les décisions viennent de règles écrites dans mon code : région = celle de notre groupe de ressources, "
+        "équipe golden, 2 applications au maximum en même temps (quota de 4 vCPU). "
+        "Chaque décision est enregistrée avec son heure et sa raison." + _footer(None)
     )

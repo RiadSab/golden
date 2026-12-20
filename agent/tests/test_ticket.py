@@ -1,7 +1,7 @@
 import unittest
 
 from agent import messages
-from agent.ticket import AGENT_MARK, MAX_TEXT, QUOTE_ONLY, Comment, Ticket, html_to_text
+from agent.ticket import AGENT_MARK, MAX_TEXT, QUOTE_ONLY, Comment, Ticket, html_to_text, redact_personal
 
 
 def ticket(tags="", **fields):
@@ -167,3 +167,16 @@ class ContentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RedactionTests(unittest.TestCase):
+    def test_contact_details_are_removed(self):
+        text = (
+            "Contact : jean.dupont+test@exemple.fr, tél. 06 12 34 56 78 ou +33 6 12 34 56 78, "
+            "UK +44 20 7946 0958. Application : Inventaire. VM 20.240.241.47, version 1.0.0, ticket 177."
+        )
+        clean = redact_personal(text)
+        for secret in ("jean.dupont", "06 12 34 56 78", "+33 6 12", "+44 20 7946"):
+            self.assertNotIn(secret, clean)
+        for kept in ("Application : Inventaire", "20.240.241.47", "1.0.0", "177"):
+            self.assertIn(kept, clean)

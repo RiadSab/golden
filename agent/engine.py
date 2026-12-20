@@ -28,6 +28,7 @@ including tickets that left the agent's query (ignore tag added, moved, retyped)
 from __future__ import annotations
 
 import dataclasses
+import json
 import logging
 import re
 import statistics
@@ -41,8 +42,8 @@ from .devops import DevOpsClient, Run, build_holders_wiql, build_wiql
 from .extract import Extractor
 from .httpclient import HttpClient, HttpError
 from .logs import log_decision
-from .ticket import Comment, Ticket, html_to_text, parse_ref
-from .validate import DeploymentRequest, Extraction, is_grounded, validate
+from .ticket import Comment, Ticket, html_to_text, parse_ref, redact_personal
+from .validate import DeploymentRequest, Extraction, evidence, is_grounded, validate
 
 log = logging.getLogger(__name__)
 
@@ -53,11 +54,22 @@ MAX_DESTROY_ATTEMPTS = 3
 # After a successful run, how long the agent waits for the URLs to answer before
 # treating the deployment as failed. URLs are never published before they answer.
 HEALTH_GRACE_SECONDS = 300
+# In AGENT_DATA_DIR: while this file exists, the agent takes no action at all.
+PAUSE_FILE = "PAUSE"
 URL_RE = re.compile(r"^http://[A-Za-z0-9.-]+(:\d{1,5})?/?$")
 # Read back from our own deployment comment after a restart.
 _APP_LINE = re.compile(r"Application : (.+?) \(nom technique")
 _PREVIOUS_RUN = re.compile(r"tentative précédente a échoué \(run #(\d+)\)")
+_SOURCE_LINE = re.compile(r"(?m)^(Application|Région|Équipe) : (« .+)$")
 TYPICAL_DURATION_TTL = 600  # seconds between two estimates of a deployment's usual duration
+
+
+def _read_sources(text: str) -> dict[str, str] | None:
+    """The "Lu dans votre ticket" list of one of our deployment comments (plain text)."""
+    if "Lu dans votre ticket :" not in text:
+        return None
+    section = text.split("Lu dans votre ticket :", 1)[1].split("Suivi :", 1)[0]
+    return {m.group(1): m.group(2).strip() for m in _SOURCE_LINE.finditer(section)} or None
 
 
 class Context:
@@ -158,13 +170,31 @@ class Engine:
         self._unhealthy_since: dict[tuple[int, int], float] = {}  # (ticket, run) -> first failed check
         self._request_checks: dict[int, tuple[str, bool]] = {}  # ticket -> (fingerprint, still requested)
         self._reported_holders: set[int] = set()
+        self._paused = False
+        self._human_tickets: set[int] = set()  # tagged pause-agent when last seen
+        self._pause_seen: dict[int, tuple[int, int]] = {}
+        self._why_seen: dict[int, int] = {}  # ticket -> comment count when last checked
 
     def _check_urls_health(self, front_url: str, api_url: str) -> bool:
         if self._custom_health is not None:
             return self._custom_health(api_url)
         return check_health(api_url, HttpClient(retries=0), front_url=front_url)
 
+    @property
+    def pause_file(self):
+        return self.cfg.data_dir / PAUSE_FILE
+
     def run_cycle(self) -> dict[str, int]:
+        # Global stop switch for a human: while the file exists the agent reads
+        # nothing and changes nothing. Deleting it resumes where it stopped.
+        if self.pause_file.exists():
+            if not self._paused:
+                log.warning("agent paused by a human (%s exists): no action until it is removed", self.pause_file)
+                self._paused = True
+            return {"paused": 1}
+        if self._paused:
+            log.warning("agent resumed (%s removed)", self.pause_file)
+            self._paused = False
         ids = self.devops.query_ids(self.wiql)
         tickets = [Ticket.from_api(w) for w in self.devops.get_work_items(ids)] if ids else []
         known = set(ids)
@@ -193,6 +223,11 @@ class Engine:
 
     def process(self, t: Ticket, ctx: Context) -> None:
         key = (t.rev, t.comment_count)
+        if self._handed_to_human(t, key):
+            return
+        if t.comment_count and self._why_seen.get(t.id) != t.comment_count:
+            self._answer_why(t, ctx)
+            self._why_seen[t.id] = t.comment_count
         state = t.agent_state
         closed = ctx.is_closed(t)
 
@@ -246,6 +281,113 @@ class Engine:
         if self.cfg.dry_run:
             self._seen[t.id] = key
 
+    def _handed_to_human(self, t: Ticket, key: tuple[int, int]) -> bool:
+        """A ticket tagged pause-agent belongs to a human: say so once, then do
+        nothing on it (its app keeps its slot). Without the tag, resume."""
+        paused = any(tag.lower() == messages.PAUSE_TAG for tag in t.tags)
+        if not paused:
+            if t.id in self._human_tickets:
+                self._human_tickets.discard(t.id)
+                self.comment(t, messages.resumed())
+                log_decision(t.id, "human-handed-back", state=t.agent_state)
+            return False
+        if self._pause_seen.get(t.id) == key:
+            return True
+        self.load_comments(t)
+        notices = [c for c in t.agent_comments if messages.PAUSED_NOTICE in c.text]
+        last = t.agent_comments[-1] if t.agent_comments else None
+        if not notices or last is not notices[-1]:
+            self.comment(t, messages.paused())
+            log_decision(t.id, "human-took-over", state=t.agent_state)
+        self._human_tickets.add(t.id)
+        self._pause_seen[t.id] = key
+        return True
+
+    def _answer_why(self, t: Ticket, ctx: Context) -> None:
+        """Answer every "pourquoi ?" not answered yet, in one comment."""
+        self.load_comments(t)
+        answered = {
+            int(n)
+            for c in t.agent_comments
+            if messages.ANSWERED_QUESTIONS in c.text
+            for n in re.findall(r"\d+", c.text.split(messages.ANSWERED_QUESTIONS, 1)[1].split(")", 1)[0])
+        }
+        pending = [c.id for c in t.why_questions if c.id and c.id not in answered]
+        if not pending:
+            return
+        self.comment(t, messages.why(self._explain(t, ctx), pending))
+        log_decision(t.id, "explain", state=t.agent_state, questions=pending)
+
+    def _last_decision(self, ticket_id: int) -> dict | None:
+        path = self.cfg.data_dir / "decisions.jsonl"
+        if not path.exists():
+            return None
+        last = None
+        for line in path.read_text(encoding="utf-8").splitlines():
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict) and entry.get("ticket") == ticket_id:
+                last = entry
+        return last
+
+    def _explain(self, t: Ticket, ctx: Context) -> list[str]:
+        state, last = t.agent_state, self._last_decision(t.id)
+        detail = last or {}
+        lines = []
+        if state is None:
+            lines.append("Je n'ai encore pris aucune décision sur ce ticket : il sera lu au prochain passage.")
+        elif state == "waiting-info":
+            fields = {"app_name": "le nom de l'application", "region": "la région", "team": "l'équipe"}
+            problems = [fields.get(p.split(":")[0], p) for p in detail.get("problems", [])]
+            missing = ", ".join(problems) if problems else "une information"
+            lines.append(f"J'attends {missing} : sans cela je ne déploie rien.")
+            for field, value in t.earlier_understanding().items():
+                lines.append(f"Déjà compris : {fields.get(field, field)} = {value}")
+        elif state == "waiting-llm":
+            lines.append("Le service d'analyse IA ne répond pas ; je réessaie automatiquement toutes les 30 secondes.")
+        elif state == "queued":
+            if detail.get("decision") in ("wait-for-duplicate", "wait-for-decommission") and detail.get("of"):
+                lines.append(
+                    f"La même application est déjà traitée par le ticket #{detail['of']} : j'attends son issue."
+                )
+            else:
+                holders = sorted(x.id for x in ctx._everyone() if x.id != t.id and x.agent_state in ACTIVE_STATES)
+                who = ", ".join(f"#{i}" for i in holders) or "d'autres tickets"
+                lines.append(
+                    f"Les {self.cfg.max_apps} emplacements autorisés (quota de 4 vCPU, soit 2 VM) sont occupés "
+                    f"par {who}. Le déploiement démarrera seul dès qu'un de ces tickets sera fermé."
+                )
+        elif state == "deploying":
+            lines.append(
+                f"Déploiement en cours : run #{t.run_id}, tentative {max(t.attempt, 1)} sur {MAX_DEPLOY_ATTEMPTS}."
+            )
+        elif state == "deployed":
+            lines.append(
+                f"L'application est déployée (run #{t.run_id}) et a passé mes vérifications. "
+                "Fermez le ticket pour la supprimer."
+            )
+        elif state == "duplicate":
+            lines.append(
+                "Cette application existe déjà pour un autre ticket : je vous ai donné ses adresses "
+                "plutôt que de créer une deuxième VM."
+            )
+        elif state == "failed":
+            lines.append(
+                "Le déploiement a échoué après toutes les tentatives et ce qui avait été créé a été supprimé. "
+                "Modifiez le ticket pour relancer."
+            )
+        elif state in ("decommissioning", "decommissioned"):
+            lines.append(
+                "Le ticket a été fermé (ou la demande a changé) : l'application est supprimée pour libérer sa place."
+            )
+        elif state == "cleanup-failed":
+            lines.append("La suppression a échoué plusieurs fois : un humain de l'équipe doit intervenir.")
+        if last:
+            lines.append(f"Dernière décision enregistrée : {last.get('decision')} ({last.get('ts', '')}).")
+        return lines
+
     def _still_waiting(self, t: Ticket, ctx: Context) -> bool:
         slug = t.app_slug
         other = ctx.other_with_slug(slug, t.id) if slug else None
@@ -298,7 +440,7 @@ class Engine:
 
             if not self.set_state(t, "waiting-info", app=None, run=None, attempt=None):
                 return
-            self.comment(t, messages.missing_info(extraction, result.problems, ref))
+            self.comment(t, messages.missing_info(extraction, result.problems, ref, self._sources(t, extraction)))
             log_decision(
                 t.id,
                 "ask-missing-info",
@@ -352,7 +494,7 @@ class Engine:
                 log_decision(t.id, "queue-capacity-full", to="queued", slug=req.app_slug, active=active, **common)
             return
 
-        if not self.start_deploy(t, req, ref, attempt, previous):
+        if not self.start_deploy(t, req, ref, attempt, previous, self._sources(t, extraction)):
             return
         log_decision(
             t.id,
@@ -365,7 +507,15 @@ class Engine:
             **common,
         )
 
-    def start_deploy(self, t: Ticket, req: DeploymentRequest, ref: str, attempt: int, previous: Run | None) -> bool:
+    def start_deploy(
+        self,
+        t: Ticket,
+        req: DeploymentRequest,
+        ref: str,
+        attempt: int,
+        previous: Run | None,
+        sources: dict[str, str] | None = None,
+    ) -> bool:
         # Mark first, queue second: after a crash in between, the restart finds
         # the run by its name instead of queueing a second one. "after" records the
         # newest run that already exists, so an earlier attempt's finished run is
@@ -390,7 +540,15 @@ class Engine:
         before = (previous.web_url, previous.id) if previous else ("", None)
         checklist = messages.progress([], self._now(), remaining_min=self._typical_minutes())
         html = messages.deploy_started(
-            req, run.web_url, run.id, ref, attempt, previous_url=before[0], previous_id=before[1], progress=checklist
+            req,
+            run.web_url,
+            run.id,
+            ref,
+            attempt,
+            previous_url=before[0],
+            previous_id=before[1],
+            progress=checklist,
+            sources=sources,
         )
         comment_id = self.comment(t, html)
         if comment_id:
@@ -400,6 +558,7 @@ class Engine:
                 "ref": ref,
                 "attempt": attempt,
                 "previous": before,
+                "sources": sources,
                 "html": html,
             }
         return True
@@ -560,6 +719,7 @@ class Engine:
                     previous_url=url,
                     previous_id=previous_id,
                     progress=checklist,
+                    sources=entry.get("sources"),
                 )
                 if html != entry["html"]:
                     self.devops.update_comment(t.id, entry["comment"], html)
@@ -594,6 +754,7 @@ class Engine:
                 "ref": parse_ref(c.text),
                 "attempt": max(t.attempt, 1),
                 "previous": ("", int(previous.group(1)) if previous else None),
+                "sources": _read_sources(c.text),
                 "html": "",
             }
             self._progress[run.id] = entry
@@ -652,7 +813,7 @@ class Engine:
         values understood earlier that it missed, as long as they are still written
         in the ticket. A real LLM reading is trusted as is: a null there may be a
         requester's correction."""
-        text = t.extraction_text()
+        text = redact_personal(t.extraction_text())  # never send contact details to the LLM
         extraction = self.extractor.extract(text)
         if extraction.source == "llm":
             return extraction
@@ -665,6 +826,20 @@ class Engine:
             return extraction
         log.info("ticket #%s: kept earlier %s", t.id, ", ".join(sorted(kept)))
         return dataclasses.replace(extraction, **kept, source=f"{extraction.source}+memory")
+
+    def _sources(self, t: Ticket, extraction: Extraction) -> dict[str, str]:
+        """Label -> where the value was read, for the values that were found."""
+        text = t.extraction_text()
+        found = {}
+        for label, value in (
+            ("Application", extraction.app_name),
+            ("Région", extraction.region),
+            ("Équipe", extraction.team),
+        ):
+            where = evidence(value, text)
+            if where:
+                found[label] = where
+        return found
 
     def _can_destroy(self, t: Ticket) -> bool:
         return bool(t.app_slug) and self.cfg.destroy_pipeline_id is not None
