@@ -4,6 +4,8 @@ __pycache__/
 .pytest_cache/
 .ruff_cache/
 .ansible/
+# Ansible VS Code extension: the chosen interpreter, as an absolute local path
+.cache/
 
 # IDE
 .idea/
@@ -36,6 +38,9 @@ backend.hcl
 # Agent runtime files
 agent-data/
 *.log
+
+# Local rules for coding agents
+AGENTS.md
 
 # Local drafts: notes, plans
 draft/
