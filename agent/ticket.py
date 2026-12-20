@@ -1,0 +1,323 @@
+"""Ticket model: what the agent reads from a work item, and its state tags."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from collections.abc import Collection
+from dataclasses import dataclass
+from html import unescape
+from html.parser import HTMLParser
+
+# Every comment written by the agent carries this marker (transparency, and it
+# lets the agent tell its own comments from the requester's).
+AGENT_MARK = "[agent-ia-golden]"
+
+STATE_PREFIX = "agent:"
+STATES = (
+    "waiting-info",
+    "waiting-llm",
+    "queued",
+    "deploying",
+    "deployed",
+    "failed",
+    "duplicate",
+    "decommissioning",
+    "decommissioned",
+    "cleanup-failed",  # destroy failed: the app's resources may still exist
+)
+
+# Why a ticket is being decommissioned (tag agent:reason-<why>), when not because it was closed.
+REASONS = ("failed", "superseded")
+
+_RUN_TAG = re.compile(r"^agent:run-(\d+)$")
+_APP_TAG = re.compile(r"^agent:app-([a-z0-9-]+)$")
+_ATTEMPT_TAG = re.compile(r"^agent:attempt-(\d+)$")
+_AFTER_TAG = re.compile(r"^agent:after-(\d+)$")
+_REASON_TAG = re.compile(r"^agent:reason-([a-z]+)$")
+_REF = re.compile(r"r[ée]f\.\s*([0-9a-f]{12})")
+_URL_LINES = re.compile(r"^\s*FRONT_URL=(\S+)\s*\n\s*API_URL=(\S+)", re.MULTILINE)
+_URL_ONLY_COMMENT = re.compile(r"^\s*FRONT_URL=(\S+)\s*\n\s*API_URL=(\S+)\s*$")
+
+# Fields sent to the extraction, besides custom fields (Custom.*).
+TEXT_FIELDS = (
+    "System.Title",
+    "System.Description",
+    "Microsoft.VSTS.TCM.ReproSteps",
+    "Microsoft.VSTS.Common.AcceptanceCriteria",
+)
+MAX_TEXT = 6000
+_CUT = "\n\n[…]\n\n"
+# Stands for a comment that only quotes earlier text: the quote (often our own
+# question, which names the allowed region) is never read as the requester's answer.
+QUOTE_ONLY = "[citation sans texte ajouté]"
+
+
+class _TextExtractor(HTMLParser):
+    BLOCKS = {"br", "p", "div", "li", "tr", "h1", "h2", "h3", "h4", "pre", "ul", "ol", "table", "blockquote"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.segments: list[tuple[int, str]] = []
+        self._quote_depth = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.BLOCKS:
+            self.segments.append((self._quote_depth, "\n"))
+        if tag == "blockquote":
+            self._quote_depth += 1
+
+    def handle_endtag(self, tag):
+        if tag == "blockquote":
+            self._quote_depth = max(0, self._quote_depth - 1)
+        if tag in self.BLOCKS:
+            self.segments.append((self._quote_depth, "\n"))
+
+    def handle_data(self, data):
+        self.segments.append((self._quote_depth, data))
+
+
+def _normalize_lines(text: str) -> str:
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.replace("\xa0", " ").splitlines()]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def html_to_text(html: str | None) -> str:
+    if not html:
+        return ""
+    parser = _TextExtractor()
+    parser.feed(html)
+    parser.close()
+
+    raw_lines: list[str] = []
+    current_chars: list[str] = []
+    current_quoted = False
+    for depth, chunk in parser.segments:
+        chunk = unescape(chunk)
+        parts = chunk.split("\n")
+        for idx, part in enumerate(parts):
+            if part:
+                current_chars.append(part)
+                if depth > 0:
+                    current_quoted = True
+            if idx < len(parts) - 1:
+                line = "".join(current_chars)
+                if current_quoted and line.strip():
+                    line = f"> {line.lstrip()}"
+                raw_lines.append(line)
+                current_chars = []
+                current_quoted = False
+    if current_chars:
+        line = "".join(current_chars)
+        if current_quoted and line.strip():
+            line = f"> {line.lstrip()}"
+        raw_lines.append(line)
+
+    return _normalize_lines("\n".join(raw_lines))
+
+
+@dataclass
+class Comment:
+    id: int
+    text: str  # plain text
+    created: str
+    # Written with the agent's own Azure DevOps identity. Anyone can type our
+    # mark or a FRONT_URL block, so text alone never makes a comment ours.
+    by_agent_identity: bool = True
+
+    @property
+    def is_agent(self) -> bool:
+        if not self.by_agent_identity:
+            return False
+        if _URL_ONLY_COMMENT.match(self.text):
+            return True
+        non_empty = [line.strip() for line in self.text.splitlines() if line.strip()]
+        if not non_empty:
+            return False
+        last = non_empty[-1]
+        return not last.startswith(">") and AGENT_MARK in last
+
+    @property
+    def unquoted_text(self) -> str:
+        """Comment text without quoted lines (e.g. when the requester quotes our question).
+
+        Empty when the comment is nothing but a quote."""
+        lines = [line for line in self.text.splitlines() if not line.lstrip().startswith(">")]
+        return "\n".join(lines).strip()
+
+    @classmethod
+    def from_api(cls, data: dict, agent_ids: Collection[str] | None = None) -> Comment:
+        """agent_ids: identity ids the agent posts with (the PAT's own, plus any
+        configured in AGENT_IDENTITY_IDS). The engine always passes them; None
+        (text-only check) is for offline tools and tests."""
+        raw = data.get("text", "") or ""
+        if str(data.get("format", "")).lower() == "markdown":
+            text = _normalize_lines(raw)
+        else:
+            text = html_to_text(raw)
+        by_agent = True
+        if agent_ids is not None:
+            author = str((data.get("createdBy") or {}).get("id") or "").lower()
+            by_agent = bool(author) and author in {i.lower() for i in agent_ids}
+        return cls(
+            id=int(data.get("id", 0)), text=text, created=data.get("createdDate", ""), by_agent_identity=by_agent
+        )
+
+
+@dataclass
+class Ticket:
+    id: int
+    rev: int
+    type: str
+    state: str
+    title: str
+    tags: list[str]
+    fields: dict
+    comment_count: int = 0
+    comments: list[Comment] | None = None  # loaded on demand
+    rev_dirty: bool = False  # set when a comment or mutation invalidated rev
+
+    @classmethod
+    def from_api(cls, data: dict) -> Ticket:
+        f = data.get("fields", {})
+        raw_tags = f.get("System.Tags") or ""
+        return cls(
+            id=int(data["id"]),
+            rev=int(data.get("rev", f.get("System.Rev", 0))),
+            type=f.get("System.WorkItemType", ""),
+            state=f.get("System.State", ""),
+            title=f.get("System.Title", ""),
+            tags=[t.strip() for t in raw_tags.split(";") if t.strip()],
+            fields=f,
+            comment_count=int(f.get("System.CommentCount", 0) or 0),
+        )
+
+    # -- agent state (stored as tags, so the agent keeps no state of its own) --
+    @property
+    def agent_state(self) -> str | None:
+        for tag in self.tags:
+            low = tag.lower()
+            if low.startswith(STATE_PREFIX) and low[len(STATE_PREFIX) :] in STATES:
+                return low[len(STATE_PREFIX) :]
+        return None
+
+    def _match(self, pattern: re.Pattern) -> str | None:
+        for tag in self.tags:
+            m = pattern.match(tag.lower())
+            if m:
+                return m.group(1)
+        return None
+
+    @property
+    def run_id(self) -> int | None:
+        value = self._match(_RUN_TAG)
+        return int(value) if value else None
+
+    @property
+    def app_slug(self) -> str | None:
+        return self._match(_APP_TAG)
+
+    @property
+    def attempt(self) -> int:
+        value = self._match(_ATTEMPT_TAG)
+        return int(value) if value else 0
+
+    @property
+    def cleanup_reason(self) -> str | None:
+        """Why the app is being destroyed: "failed", "superseded", or None (ticket closed)."""
+        value = self._match(_REASON_TAG)
+        return value if value in REASONS else None
+
+    @property
+    def run_floor(self) -> int | None:
+        """Newest run of this ticket that existed before the pending run was queued."""
+        value = self._match(_AFTER_TAG)
+        return int(value) if value else None
+
+    def with_agent_tags(self, state: str, **extra: object) -> list[str]:
+        """Tags of the ticket with the agent's tags replaced.
+
+        extra: run=<id>, app=<slug>, attempt=<n>, after=<run id>, reason=<why>; a
+        value of None removes the tag, an omitted key keeps the current tag. "after"
+        only means something while a run is being queued, so it is dropped once a
+        run is set or the ticket leaves deploying/decommissioning. "reason" only
+        means something while the app is being (or failed to be) destroyed.
+        """
+        current = {
+            "run": self.run_id,
+            "app": self.app_slug,
+            "attempt": self.attempt or None,
+            "after": self.run_floor,
+            "reason": self.cleanup_reason,
+        }
+        current.update(extra)
+        if current["run"] is not None or state not in ("deploying", "decommissioning"):
+            current["after"] = None
+        if state not in ("decommissioning", "cleanup-failed"):
+            current["reason"] = None
+        tags = [t for t in self.tags if not t.lower().startswith(STATE_PREFIX)]
+        tags.append(f"{STATE_PREFIX}{state}")
+        for key in ("app", "run", "attempt", "after", "reason"):
+            if current.get(key) not in (None, ""):
+                tags.append(f"{STATE_PREFIX}{key}-{current[key]}")
+        return tags
+
+    # -- content -------------------------------------------------------------
+    @property
+    def human_comments(self) -> list[Comment]:
+        return [c for c in (self.comments or []) if not c.is_agent]
+
+    @property
+    def agent_comments(self) -> list[Comment]:
+        return [c for c in (self.comments or []) if c.is_agent]
+
+    def _full_text(self) -> str:
+        """Ticket text and the requester's comments only.
+
+        No names, e-mails, dates or other fields (data minimization).
+        """
+        parts = [f"Titre : {self.title}"]
+        for name in TEXT_FIELDS[1:]:
+            text = html_to_text(self.fields.get(name))
+            if text:
+                parts.append(text)
+        for name, value in sorted(self.fields.items()):
+            if name.startswith("Custom.") and isinstance(value, (str, int, float)) and str(value).strip():
+                label = name.split(".", 1)[1]
+                parts.append(f"{label} : {html_to_text(str(value))}")
+        for i, comment in enumerate(self.human_comments, start=1):
+            parts.append(f"Commentaire {i} : {comment.unquoted_text or QUOTE_ONLY}")
+        return "\n\n".join(parts)
+
+    def extraction_text(self) -> str:
+        """What is sent to the extractor, at most MAX_TEXT characters.
+
+        A long ticket keeps its beginning (title, description) and its end (the
+        latest comments, which may correct earlier values); the middle is cut.
+        """
+        text = self._full_text()
+        if len(text) <= MAX_TEXT:
+            return text
+        keep = (MAX_TEXT - len(_CUT)) // 2
+        return text[:keep] + _CUT + text[-keep:]
+
+    def fingerprint(self) -> str:
+        """Changes only when the requester changes the ticket or adds a comment.
+
+        Computed on the full text, so a new comment on a long ticket is never missed.
+        """
+        return hashlib.sha256(self._full_text().encode("utf-8")).hexdigest()[:12]
+
+    def last_agent_fingerprint(self) -> str | None:
+        for comment in reversed(self.agent_comments):
+            m = _REF.search(comment.text)
+            if m:
+                return m.group(1)
+        return None
+
+    def published_urls(self) -> tuple[str, str] | None:
+        for comment in reversed(self.agent_comments):
+            m = _URL_LINES.match(comment.text)
+            if m:
+                return m.group(1), m.group(2)
+        return None
