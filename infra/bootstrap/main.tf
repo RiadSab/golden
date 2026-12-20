@@ -18,9 +18,9 @@ terraform {
     }
   }
 
-  # Uncomment after the first apply, then run:
+  # Enabled after the first apply, migrated with:
   #   terraform init -migrate-state -backend-config=backend.hcl
-  # backend "azurerm" {}
+  backend "azurerm" {}
 }
 
 provider "azurerm" {
