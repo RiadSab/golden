@@ -127,6 +127,19 @@ def parse_ref(text: str) -> str | None:
     return m.group(1) if m else None
 
 
+_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
+# French numbers (06 12 34 56 78, +33 6 12 34 56 78) and other international ones (+44 20 7946 0958).
+_PHONE = re.compile(
+    r"(?<![\w.])(?:(?:\+|00)\d{1,3}[ .-]?\(?\d\)?(?:[ .-]?\d{2,4}){3,4}|0\d(?:[ .-]?\d{2}){4})(?![\w.])"
+)
+
+
+def redact_personal(text: str) -> str:
+    """Removes e-mail addresses and phone numbers: the LLM only needs the
+    application, the region and the team (data minimization)."""
+    return _PHONE.sub("[téléphone retiré]", _EMAIL.sub("[e-mail retiré]", text))
+
+
 @dataclass
 class Comment:
     id: int

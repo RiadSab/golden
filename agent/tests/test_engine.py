@@ -1185,3 +1185,15 @@ class EvidenceInMessagesTests(EngineTestCase):
         t = Ticket.from_api(self.devops.get_work_items([1])[0])
         t.comments = [Comment.from_api(c, agent_ids={AGENT_ID}) for c in self.devops.get_comments(1)]
         self.assertEqual(t.earlier_understanding(), {"app_name": "Inventaire", "team": "golden"})
+
+
+class PrivacyTests(EngineTestCase):
+    def test_llm_never_receives_contact_details(self):
+        llm = FakeLlm(Extraction(app_name="Inventaire", region="Sweden Central", team="golden"))
+        self.engine = self.make_engine(Extractor(llm))
+        self.devops.add_ticket(1, "Déploiement", COMPLETE + "<br>Contact : marie@exemple.fr, 07 11 22 33 44")
+        self.cycle()
+        self.assertTrue(llm.calls)
+        self.assertNotIn("marie@exemple.fr", llm.calls[0])
+        self.assertNotIn("07 11 22 33 44", llm.calls[0])
+        self.assertIn("agent:deploying", self.state(1))

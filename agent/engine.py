@@ -42,7 +42,7 @@ from .devops import DevOpsClient, Run, build_holders_wiql, build_wiql
 from .extract import Extractor
 from .httpclient import HttpClient, HttpError
 from .logs import log_decision
-from .ticket import Comment, Ticket, html_to_text, parse_ref
+from .ticket import Comment, Ticket, html_to_text, parse_ref, redact_personal
 from .validate import DeploymentRequest, Extraction, evidence, is_grounded, validate
 
 log = logging.getLogger(__name__)
@@ -813,7 +813,7 @@ class Engine:
         values understood earlier that it missed, as long as they are still written
         in the ticket. A real LLM reading is trusted as is: a null there may be a
         requester's correction."""
-        text = t.extraction_text()
+        text = redact_personal(t.extraction_text())  # never send contact details to the LLM
         extraction = self.extractor.extract(text)
         if extraction.source == "llm":
             return extraction
