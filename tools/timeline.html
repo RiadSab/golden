@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Chronologie des tickets · agent golden</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --ink: #1d2330; --muted: #677085; --line: #e3e6ec;
+    --ok: #1f8a4c; --warn: #b7791f; --bad: #c0392b; --info: #2b6cb0; --idle: #8a93a6;
+    --band-ok: #eaf6ef; --band-mid: #fbf7ea; --band-late: #fbecea;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; padding: 20px 28px 8px; }
+  h1 { font-size: 20px; margin: 0; }
+  .sub { color: var(--muted); }
+  .live { color: var(--ok); font-weight: 600; }
+  .live::before { content: "●"; margin-right: 4px; animation: pulse 2s infinite; }
+  @keyframes pulse { 50% { opacity: .3; } }
+  main { padding: 8px 28px 40px; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin: 8px 0 18px; }
+  .kpi { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .kpi .v { font-size: 24px; font-weight: 650; }
+  .kpi .l { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+  .kpi .s { font-size: 13px; margin-top: 2px; }
+  .good { color: var(--ok); } .late { color: var(--bad); }
+  .bar { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; margin: 4px 0 12px; color: var(--muted); font-size: 13px; }
+  .legend { display: flex; gap: 12px; flex-wrap: wrap; }
+  .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; vertical-align: -2px; margin-right: 5px; }
+  .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; vertical-align: -1px; margin-right: 5px; }
+  label { cursor: pointer; user-select: none; }
+  .ticket { background: var(--card); border: 1px solid var(--line); border-radius: 10px; margin-bottom: 10px; }
+  .row { display: grid; grid-template-columns: 260px 1fr; gap: 12px; padding: 10px 14px; cursor: pointer; }
+  .row:hover { background: #fafbfc; }
+  .who .id { font-weight: 650; }
+  .who .title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badge { display: inline-block; font-size: 12px; padding: 1px 8px; border-radius: 999px; background: #eef1f6; color: var(--muted); margin-top: 4px; }
+  .badge.deployed, .badge.duplicate { background: #e3f4ea; color: var(--ok); }
+  .badge.deploying, .badge.decommissioning { background: #e6effa; color: var(--info); }
+  .badge.waiting-info, .badge.queued, .badge.waiting-llm { background: #fbf1dc; color: var(--warn); }
+  .badge.failed, .badge.cleanup-failed { background: #f9e3e0; color: var(--bad); }
+  .meta { color: var(--muted); font-size: 12px; margin-top: 3px; }
+  svg { display: block; overflow: visible; max-width: 100%; }
+  .details { display: none; border-top: 1px solid var(--line); padding: 8px 14px 12px 286px; }
+  .ticket.open .details { display: block; }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  td, th { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 500; }
+  #tip { position: fixed; pointer-events: none; background: #1d2330; color: #fff; padding: 8px 10px; border-radius: 8px;
+         font-size: 12.5px; max-width: 340px; display: none; z-index: 10; box-shadow: 0 4px 16px rgba(0,0,0,.2); }
+  #tip b { display: block; margin-bottom: 2px; }
+  .empty { padding: 40px; text-align: center; color: var(--muted); background: var(--card); border-radius: 10px; border: 1px dashed var(--line); }
+  @media (max-width: 760px) { .row { grid-template-columns: 1fr; } .details { padding-left: 14px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Chronologie des tickets</h1>
+  <span class="sub" id="generated"></span>
+  <span id="mode"></span>
+</header>
+<main>
+  <section class="kpis" id="kpis"></section>
+  <div class="bar">
+    <div class="legend" id="legend"></div>
+    <label><input type="checkbox" id="all"> afficher toute la durée</label>
+  </div>
+  <section id="tickets"></section>
+</main>
+<div id="tip"></div>
+<script>
+"use strict";
+const EMBEDDED = /*TIMELINE_DATA*/null;
+
+const STAGES = {
+  Validate: ["#8fa3bf", "Validation"], Infra: ["#7c5cc4", "Infra (Terraform)"],
+  Configure: ["#d98a2b", "Configuration (Ansible)"], Verify: ["#2a9d8f", "Vérifications"],
+  Publish: ["#3fa46a", "Publication"], Cleanup: ["#c0392b", "Nettoyage après échec"],
+  Destroy: ["#4a5263", "Suppression"],
+};
+// decision -> [French label, colour]
+const DECISIONS = {
+  "ask-missing-info": ["Question au demandeur", "var(--warn)"],
+  "wait-for-llm": ["IA indisponible : en attente", "var(--warn)"],
+  "queue-capacity-full": ["En file d'attente (2 applications actives)", "var(--idle)"],
+  "wait-for-duplicate": ["En attente : même application en cours", "var(--idle)"],
+  "wait-for-decommission": ["En attente : suppression en cours", "var(--idle)"],
+  "deploy": ["Déploiement lancé", "var(--info)"],
+  "retry-deploy": ["Nouvelle tentative", "var(--warn)"],
+  "publish-urls": ["Adresses publiées", "var(--ok)"],
+  "duplicate": ["Doublon : adresses existantes partagées", "var(--ok)"],
+  "deploy-failed": ["Échec du déploiement", "var(--bad)"],
+  "request-changed": ["Demande modifiée pendant le déploiement", "var(--warn)"],
+  "closed-during-deploy": ["Ticket fermé pendant le déploiement", "var(--idle)"],
+  "closed-before-run": ["Ticket fermé avant le lancement", "var(--idle)"],
+  "decommission": ["Suppression lancée", "#4a5263"],
+  "decommissioned": ["Application supprimée", "#4a5263"],
+  "decommission-failed": ["Échec de la suppression", "var(--bad)"],
+  "cleanup-done": ["Ressources partielles supprimées", "#4a5263"],
+  "retry-cleanup": ["Nouvel essai de suppression", "var(--warn)"],
+  "superseded-app-destroyed": ["Ancienne version supprimée", "#4a5263"],
+};
+const STATE_LABELS = {
+  "waiting-info": "attend une réponse", "waiting-llm": "attend l'IA", queued: "en file d'attente",
+  deploying: "déploiement en cours", deployed: "déployée", duplicate: "doublon", failed: "échec",
+  decommissioning: "suppression en cours", decommissioned: "supprimée", "cleanup-failed": "suppression échouée",
+};
+const RESULTS = { succeeded: "réussie", failed: "échouée", canceled: "annulée", skipped: "ignorée",
+  succeededWithIssues: "réussie avec avertissements" };
+const PROBLEMS = { app_name: "nom de l'application", region: "région", team: "équipe" };
+
+let W = 1000;
+const H_EVENTS = 26, LANE = 18, PAD = 6;
+const $ = (id) => document.getElementById(id);
+const el = (tag, attrs = {}, text) => {
+  const svg = ["svg", "rect", "line", "circle", "text", "g", "title", "path"].includes(tag);
+  const node = svg ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (text !== undefined) node.textContent = text;  // never innerHTML: titles come from tickets
+  return node;
+};
+const fmtMin = (m) => m == null ? "—" : (m < 1 ? `${Math.round(m * 60)} s` : `${m.toFixed(1).replace(".", ",")} min`);
+const clock = (iso) => iso ? new Date(iso).toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
+
+function detailText(d) {
+  const parts = [];
+  if (d.problems) parts.push("manque : " + d.problems.map((p) => PROBLEMS[p.split(":")[0]] || p).join(", "));
+  if (d.slug) parts.push("app : " + d.slug);
+  if (d.run) parts.push("run #" + d.run);
+  if (d.attempt) parts.push("tentative " + d.attempt);
+  if (d.active !== undefined) parts.push(d.active + " actives");
+  if (d.of) parts.push("ticket lié #" + d.of);
+  if (d.why) parts.push(d.why);
+  if (d.reason) parts.push("raison : " + d.reason);
+  if (d.source) parts.push("lu par : " + ({ llm: "IA", rules: "règles" }[d.source] || d.source));
+  return parts.join(" · ");
+}
+
+const tip = $("tip");
+function showTip(evt, title, lines) {
+  tip.replaceChildren(el("b", {}, title), ...lines.filter(Boolean).map((l) => el("div", {}, l)));
+  tip.style.display = "block";
+  const x = Math.min(evt.clientX + 14, window.innerWidth - 360);
+  tip.style.left = x + "px"; tip.style.top = (evt.clientY + 14) + "px";
+}
+const hideTip = () => { tip.style.display = "none"; };
+function hover(node, title, lines) {
+  node.addEventListener("mousemove", (e) => showTip(e, title, lines));
+  node.addEventListener("mouseleave", hideTip);
+  node.style.cursor = "help";
+}
+
+function kpiCard(label, value, sub, cls) {
+  const card = el("div", { class: "kpi" });
+  card.append(el("div", { class: "l" }, label), el("div", { class: "v" }, value));
+  if (sub) card.append(el("div", { class: "s " + (cls || "") }, sub));
+  return card;
+}
+
+function renderKpis(k) {
+  const answerOk = k.answered && k.answerWithinDeadline === k.answered;
+  const urlsOk = k.delivered && k.urlsWithinDeadline === k.delivered;
+  $("kpis").replaceChildren(
+    kpiCard("Tickets suivis", String(k.tickets)),
+    kpiCard("Première réponse (médiane)", fmtMin(k.answerMedianMin),
+      `${k.answerWithinDeadline}/${k.answered} sous ${k.deadlines.answer} min`, k.answered ? (answerOk ? "good" : "late") : ""),
+    kpiCard("Adresses publiées (médiane)", fmtMin(k.urlsMedianMin),
+      `${k.urlsWithinDeadline}/${k.delivered} sous ${k.deadlines.urls} min`, k.delivered ? (urlsOk ? "good" : "late") : ""),
+    kpiCard("Déploiements réussis", String(k.deployments),
+      `${k.failedDeployments} échec(s) · ${k.retries} relance(s)`, k.failedDeployments ? "late" : ""),
+  );
+}
+
+function renderLegend() {
+  const items = Object.entries(STAGES).map(([, [color, label]]) => {
+    const s = el("span"); s.append(el("span", { class: "sw", style: `background:${color}` }), label); return s;
+  });
+  for (const [label, color] of [["question", "var(--warn)"], ["lancement", "var(--info)"], ["adresses", "var(--ok)"], ["échec", "var(--bad)"]]) {
+    const s = el("span"); s.append(el("span", { class: "dot", style: `background:${color}` }), label); items.push(s);
+  }
+  $("legend").replaceChildren(...items);
+}
+
+function track(t, domain, k) {
+  const lanes = Math.max(1, t.runs.length);
+  const h = H_EVENTS + lanes * (LANE + PAD) + 30;
+  const x = (m) => Math.max(0, Math.min(W, (m / domain) * W));
+  const svg = el("svg", { viewBox: `0 0 ${W} ${h}`, width: W, height: h });
+  const plotH = h - 30;
+  // deadline bands
+  svg.append(
+    el("rect", { x: 0, y: 0, width: x(k.deadlines.answer), height: plotH, fill: "var(--band-ok)" }),
+    el("rect", { x: x(k.deadlines.answer), y: 0, width: x(k.deadlines.urls) - x(k.deadlines.answer), height: plotH, fill: "var(--band-mid)" }),
+    el("rect", { x: x(k.deadlines.urls), y: 0, width: Math.max(0, W - x(k.deadlines.urls)), height: plotH, fill: "var(--band-late)" }),
+  );
+  for (const [m, label] of [[k.deadlines.answer, "10 min : réponse"], [k.deadlines.urls, "45 min : adresses"]]) {
+    if (m > domain) continue;
+    svg.append(el("line", { x1: x(m), x2: x(m), y1: 0, y2: plotH, stroke: "#9aa3b5", "stroke-dasharray": "4 3" }));
+    const right = x(m) > W - 120;  // keep the label inside the chart
+    svg.append(el("text", { x: right ? x(m) - 4 : x(m) + 4, y: plotH + 26, "font-size": 11, fill: "#677085",
+      "text-anchor": right ? "end" : "start" }, label));
+  }
+  // axis ticks
+  const step = domain <= 60 ? 5 : domain <= 240 ? 30 : 60;
+  for (let m = 0; m <= domain; m += step) {
+    if ([k.deadlines.answer, k.deadlines.urls].includes(m)) continue;
+    svg.append(el("text", { x: x(m) + 2, y: plotH + 13, "font-size": 10, fill: "#a0a8b8" }, m + "′"));
+  }
+  // run lanes
+  t.runs.forEach((run, i) => {
+    const y = H_EVENTS + i * (LANE + PAD);
+    run.stages.forEach((s) => {
+      const [color, label] = STAGES[s.name] || ["#999", s.label];
+      const running = s.end == null;
+      const end = running ? t.ageMin : s.end;
+      const failed = s.result === "failed" || s.result === "canceled";
+      const r = el("rect", {
+        x: x(s.start), y, width: Math.max(2, x(end) - x(s.start)), height: LANE, rx: 3,
+        fill: color, opacity: running ? 0.55 : 1, stroke: failed ? "var(--bad)" : "none", "stroke-width": failed ? 2 : 0,
+      });
+      hover(r, `${label} · run #${run.id} (${run.kind === "destroy" ? "suppression" : "déploiement"})`, [
+        `de +${fmtMin(s.start)} à ${running ? "en cours" : "+" + fmtMin(s.end)}`,
+        running ? "" : `durée : ${fmtMin(s.end - s.start)}`,
+        s.result ? `résultat : ${RESULTS[s.result] || s.result}` : "",
+      ]);
+      svg.append(r);
+    });
+    if (!run.stages.length) {
+      svg.append(el("text", { x: 4, y: y + 13, "font-size": 11, fill: "#a0a8b8" }, `run #${run.id} : étapes indisponibles`));
+    }
+  });
+  // decisions
+  svg.append(el("line", { x1: 0, x2: W, y1: 12, y2: 12, stroke: "#d5dae3" }));
+  t.events.forEach((ev) => {
+    const [label, color] = DECISIONS[ev.decision] || [ev.decision, "var(--idle)"];
+    const c = el("circle", { cx: x(ev.min), cy: 12, r: 6, fill: color, stroke: "#fff", "stroke-width": 2 });
+    hover(c, label, [`+${fmtMin(ev.min)} (${clock(ev.ts)})`, detailText(ev.detail)]);
+    svg.append(c);
+    if (ev.min > domain) {
+      svg.append(el("text", { x: W - 4, y: 16, "font-size": 11, "text-anchor": "end", fill: "#677085" }, "→ suite plus tard"));
+    }
+  });
+  return svg;
+}
+
+function renderTickets(data) {
+  const box = $("tickets");
+  if (!data.tickets.length) {
+    box.replaceChildren(el("div", { class: "empty" }, "Aucune décision enregistrée pour l'instant : créez un ticket dans Azure Boards."));
+    return;
+  }
+  // Draw at the real pixel width so text is never stretched.
+  W = Math.max(320, box.clientWidth - (window.innerWidth > 760 ? 300 : 30));
+  const open = new Set([...box.querySelectorAll(".ticket.open")].map((n) => n.dataset.id));
+  const showAll = $("all").checked;
+  const longest = Math.max(...data.tickets.flatMap((t) => [t.ageMin, ...t.events.map((e) => e.min)]));
+  const domain = showAll ? Math.max(50, Math.ceil(longest / 10) * 10) : 50;
+  const rows = [...data.tickets].reverse().map((t) => {
+    const card = el("article", { class: "ticket" + (open.has(String(t.id)) ? " open" : ""), "data-id": t.id });
+    const row = el("div", { class: "row" });
+    const who = el("div", { class: "who" });
+    const title = el("span", { class: "title" });
+    title.append(el("span", { class: "id" }, `#${t.id} `), document.createTextNode(t.title || "(sans titre)"));
+    who.append(title, el("span", { class: "badge " + (t.agentState || "") }, STATE_LABELS[t.agentState] || t.agentState || "nouveau"));
+    who.append(el("div", { class: "meta" },
+      `réponse ${fmtMin(t.firstAnswerMin)} · adresses ${t.urlsMin == null ? "—" : fmtMin(t.urlsMin)}`));
+    row.append(who, track(t, domain, data.kpis));
+    row.addEventListener("click", () => card.classList.toggle("open"));
+    const details = el("div", { class: "details" });
+    const table = el("table");
+    const head = el("tr");
+    head.append(el("th", {}, "Moment"), el("th", {}, "Décision de l'agent"), el("th", {}, "Détails"));
+    table.append(head);
+    t.events.forEach((ev) => {
+      const tr = el("tr");
+      tr.append(el("td", {}, `+${fmtMin(ev.min)} · ${clock(ev.ts)}`),
+        el("td", {}, (DECISIONS[ev.decision] || [ev.decision])[0]), el("td", {}, detailText(ev.detail)));
+      table.append(tr);
+    });
+    details.append(table);
+    card.append(row, details);
+    return card;
+  });
+  box.replaceChildren(...rows);
+}
+
+let current = EMBEDDED;
+function draw() {
+  if (!current) return;
+  $("generated").textContent = "mis à jour " + new Date(current.generated).toLocaleString("fr-FR");
+  renderKpis(current.kpis);
+  renderTickets(current);
+}
+
+async function refresh() {
+  try {
+    const resp = await fetch("data.json", { cache: "no-store" });
+    if (!resp.ok) throw new Error(resp.status);
+    current = await resp.json();
+    $("mode").replaceChildren(el("span", { class: "live" }, "en direct"));
+    draw();
+  } catch (e) {
+    $("mode").textContent = "connexion perdue : nouvel essai…";
+  }
+}
+
+renderLegend();
+$("all").addEventListener("change", draw);
+let resizeTimer;
+window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(draw, 150); });
+if (EMBEDDED) {
+  $("mode").textContent = "instantané";
+  draw();
+} else {
+  refresh();
+  setInterval(refresh, 15000);
+}
+</script>
+</body>
+</html>
