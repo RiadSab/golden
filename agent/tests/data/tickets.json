@@ -28,6 +28,20 @@
     "rules": true
   },
   {
+    "id": "empty-app-label",
+    "text": "Titre : Nouvelle application\n\nApplication :\nÉquipe : golden\nRégion : Sweden Central",
+    "expected": {"app_name": null, "region": "Sweden Central", "team": "golden"},
+    "decision": "ask",
+    "rules": true
+  },
+  {
+    "id": "empty-region-label",
+    "text": "Application : Inventaire\nRégion : \nÉquipe : golden",
+    "expected": {"app_name": "Inventaire", "region": null, "team": "golden"},
+    "decision": "ask",
+    "rules": true
+  },
+  {
     "id": "missing-app",
     "text": "Titre : Demande de déploiement\n\nRégion : Sweden Central\nÉquipe : golden",
     "expected": {"app_name": null, "region": "Sweden Central", "team": "golden"},

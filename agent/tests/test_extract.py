@@ -241,6 +241,38 @@ class ExtractorTests(unittest.TestCase):
         traps = "Bonjour, demande pour une application - urgente.\nApplication : à définir\nNom : Jean Dupont"
         self.assertIsNone(rule_based_extract(traps).app_name)
 
+    def test_rule_based_empty_field_never_takes_the_next_line(self):
+        tickets = {
+            "empty": "Application :\nÉquipe : golden\nRégion : Sweden Central",
+            "blank line": "Application:\n\nÉquipe: golden\nRégion: Sweden Central",
+            "trailing spaces": "Application : \t\nTeam: golden\nRegion: Sweden Central",
+            "crlf": "Application :\r\nÉquipe : golden\r\nRégion : Sweden Central\r\n",
+            "markdown": "**Application :**\n**Équipe :** golden\n**Région :** Sweden Central",
+        }
+        for case, text in tickets.items():
+            with self.subTest(case=case):
+                ex = rule_based_extract(text)
+                self.assertIsNone(ex.app_name)
+                self.assertEqual((ex.region, ex.team), ("Sweden Central", "golden"))
+                self.assertFalse(validate(ex, location="swedencentral", team_name="golden").ok)
+
+        # The next label on the same line is not a value either.
+        ex = rule_based_extract("Application :    Équipe : golden\nRégion : Sweden Central")
+        self.assertIsNone(ex.app_name)
+
+        ex = rule_based_extract("Application : Inventaire\nRégion :\nÉquipe :\n")
+        self.assertEqual((ex.app_name, ex.region, ex.team), ("Inventaire", None, None))
+
+    def test_rule_based_strips_markdown_emphasis_around_values(self):
+        ex = rule_based_extract("**Application :** Inventaire\n**Équipe :** golden\n**Région** : **Sweden Central**")
+        self.assertEqual((ex.app_name, ex.region, ex.team), ("Inventaire", "Sweden Central", "golden"))
+
+    def test_rule_based_empty_correction_keeps_the_earlier_value(self):
+        ex = rule_based_extract(
+            "Application : Inventaire\nÉquipe : golden\n\nCommentaire 1 : Application :\nRégion : Sweden Central"
+        )
+        self.assertEqual((ex.app_name, ex.region, ex.team), ("Inventaire", "Sweden Central", "golden"))
+
     def test_circuit_breaker_opens_and_recovers_after_cooldown(self):
         now = [100.0]
         llm = FakeLlm(error=LlmError("timeout"))

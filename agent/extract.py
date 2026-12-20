@@ -160,7 +160,6 @@ def parse_llm_json(content: str) -> Extraction:
     return Extraction(**values, source="llm")
 
 
-# ---------------------------------------------------------------------------
 # Rule-based fallback: only explicit "label: value" / "label = value" forms, so it cannot invent.
 _LABELS = {
     "app_name": (
@@ -176,7 +175,15 @@ _NEXT_LABEL = (
     r"[^:=\n]{0,25}[:=])"
 )
 _PREFIX = r"(?:^|[,;|]|\bcommentaire\s+\d+\s*:|\bcorrection\s*[,:])\s*[-*•]?\s*[*_]{0,2}"
-_VALUE = rf"[*_]{{0,2}}\s*[:=]\s*[«\"'`]?\s*([^\n\"»`;|<]+?)\s*[»\"'`]?\s*(?:{_NEXT_LABEL}|[\n;|]|$)"
+# Spaces and tabs only, never a newline: a label and its value are on the same line.
+_HS = r"[^\S\n]*"
+# "**Application :** Inventaire": the closing emphasis after the colon is not part of the value.
+_VALUE = (
+    rf"[*_]{{0,2}}{_HS}[:=][*_]{{0,2}}{_HS}[«\"'`]?{_HS}([^\n\"»`;|<]+?){_HS}[»\"'`]?{_HS}"
+    rf"(?:{_NEXT_LABEL}|[\n;|]|$)"
+)
+# A value that is itself "label: …" means the field was left empty ("Application :   Équipe : golden").
+_LABEL_AS_VALUE = re.compile(rf"(?i)^[*_]{{0,2}}(?:{'|'.join(_LABELS.values())})[*_]{{0,2}}{_HS}[:=]")
 
 
 def rule_based_extract(text: str) -> Extraction:
@@ -186,8 +193,13 @@ def rule_based_extract(text: str) -> Extraction:
         # Last occurrence wins (a later comment corrects an earlier value).
         matches = re.findall(rf"(?im){_PREFIX}{label}{_VALUE}", sanitized)
         for raw in reversed(matches):
-            value = raw.strip().rstrip(".").strip()
-            if value and len(value) <= MAX_VALUE and value.lower() not in PLACEHOLDERS:
+            value = raw.strip().strip("*_").strip().rstrip(".").strip()
+            if (
+                value
+                and len(value) <= MAX_VALUE
+                and value.lower() not in PLACEHOLDERS
+                and not _LABEL_AS_VALUE.match(value)
+            ):
                 found[name] = value
                 break
     return Extraction(**found, source="rules")
@@ -209,7 +221,6 @@ def ground(extraction: Extraction, ticket_text: str) -> Extraction:
     return dataclasses.replace(extraction, **kept)
 
 
-# ---------------------------------------------------------------------------
 class LlmExtractor:
     def __init__(
         self,
