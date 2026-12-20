@@ -127,10 +127,6 @@ class DestroyScriptTests(unittest.TestCase):
         self.assertEqual(calls, ["state list", "destroy -input=false -auto-approve"])
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class ConftestInstallTests(unittest.TestCase):
     def test_conftest_install_refuses_a_wrong_download(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -186,3 +182,7 @@ class PolicyGateTests(unittest.TestCase):
 
     def test_a_compliant_plan_passes(self):
         self.assertEqual(self.run_policy_step(0).returncode, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
