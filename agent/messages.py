@@ -37,10 +37,17 @@ def _understood(ex: Extraction) -> str:
 
 def missing_info(ex: Extraction, problems: list[Problem], ref: str) -> str:
     items = "".join(f"<li>{p.message}</li>" for p in problems)
+    blocked = (
+        "Le service d'analyse a refusé le texte libre de ce ticket : je n'ai lu que les lignes de la forme "
+        "« Application : … », « Région : … », « Équipe : … ». Merci d'indiquer ce qui manque sous cette forme.<br>"
+        if ex.llm_blocked
+        else ""
+    )
     return (
         "Bonjour, j'ai bien reçu votre demande de déploiement, mais je ne peux pas encore la traiter."
         f"<br><br><b>Ce que j'ai compris :</b>{_understood(ex)}"
         f"<b>Ce qu'il manque ou ce qui pose problème :</b><ul>{items}</ul>"
+        f"{blocked}"
         "Merci de compléter le ticket (description ou nouveau commentaire). "
         "Je reprendrai automatiquement dès votre réponse. <b>Rien n'a été déployé.</b>" + _footer(ref)
     )

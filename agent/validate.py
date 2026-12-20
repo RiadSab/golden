@@ -157,8 +157,10 @@ class Extraction:
     app_name: str | None = None
     region: str | None = None
     team: str | None = None
-    source: str = "llm"  # llm | rules
+    source: str = "llm"  # llm | rules, "+memory" when earlier values were kept
     llm_failed: bool = False
+    # The endpoint's content filter refused this ticket: only "label : value" lines were read.
+    llm_blocked: bool = False
 
 
 @dataclass

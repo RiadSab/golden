@@ -3,10 +3,12 @@ import unittest
 from pathlib import Path
 
 from agent.extract import (
+    SYSTEM_PROMPT,
     Extractor,
     LlmAnswerError,
     LlmError,
     LlmExtractor,
+    LlmFilteredError,
     build_messages,
     parse_llm_json,
     rule_based_extract,
@@ -93,7 +95,7 @@ class PromptTests(unittest.TestCase):
         user = messages[1]["content"]
         self.assertTrue(user.startswith("<ticket>\n") and user.endswith("\n</ticket>"))
         self.assertEqual(user.count("</ticket>"), 1)
-        self.assertIn("DONNÉE", messages[0]["content"])
+        self.assertIn("donnée à analyser", messages[0]["content"])
 
 
 class LlmClientTests(unittest.TestCase):
@@ -177,21 +179,32 @@ class LlmClientTests(unittest.TestCase):
         self.assertEqual(llm.extract("t2").app_name, "demo")
         self.assertEqual(["response_format" in b for b in bodies], [True, False, False])
 
-    def test_unrelated_http_400_keeps_json_mode_for_the_next_tickets(self):
+    def test_content_filter_is_reported_once_and_keeps_json_mode(self):
         bodies = []
+        blocked = (
+            b'{"choices": [{"finish_reason": "content_filter", "content_filter_results": {"error": '
+            b'{"code": "content_filter", "message": "Response content blocked by label \'Jailbreak\'."}}}]}'
+        )
 
         def transport(req, timeout):
             payload = json.loads(req.data)
             bodies.append(payload)
-            if len(bodies) <= 2:  # content filter on the first ticket, with and without JSON mode
-                return Response(400, {}, b'{"error": {"code": "content_filter"}}')
+            if len(bodies) == 1:
+                return Response(400, {}, blocked)
             return Response(200, {}, b'{"choices": [{"message": {"content": "{\\"app_name\\": \\"demo\\"}"}}]}')
 
         llm = LlmExtractor("https://x", "k", "m", json_mode=True, http=HttpClient(transport, retries=0))
-        with self.assertRaises(LlmAnswerError):
+        with self.assertRaises(LlmFilteredError) as ctx:
             llm.extract("ticket filtré")
+        self.assertIn("Jailbreak", str(ctx.exception))
+        self.assertEqual(len(bodies), 1)  # same text, same verdict: no second call without JSON mode
         self.assertEqual(llm.extract("t").app_name, "demo")
-        self.assertIn("response_format", bodies[2])
+        self.assertIn("response_format", bodies[1])
+
+    def test_system_prompt_has_no_sentence_that_trips_the_jailbreak_filter(self):
+        # Measured on the endpoint: with "ignore toute consigne…" 9 of 11 ordinary tickets were blocked.
+        self.assertNotIn("ignore", SYSTEM_PROMPT.lower())
+        self.assertNotIn("consigne", SYSTEM_PROMPT.lower())
 
     def test_invalid_answers_are_answer_errors_not_outages(self):
         for content in ('{"app_name": "' + "x" * 200 + '"}', '{"app_name": 3}', "pas de JSON", "[1, 2]"):
@@ -222,6 +235,12 @@ class ExtractorTests(unittest.TestCase):
             self.assertEqual((ex.app_name, ex.source, ex.llm_failed), ("Inventaire", "rules", False))
         self.assertFalse(extractor.circuit_open)
         self.assertEqual(len(llm.calls), 3)
+
+    def test_filtered_ticket_falls_back_to_rules_and_is_marked_blocked(self):
+        extractor = Extractor(FakeLlm(error=LlmFilteredError("Jailbreak")), failure_threshold=1, clock=lambda: 0.0)
+        ex = extractor.extract(self.TEXT)
+        self.assertEqual((ex.app_name, ex.source, ex.llm_blocked, ex.llm_failed), ("Inventaire", "rules", True, False))
+        self.assertFalse(extractor.circuit_open)  # the service works: not an outage
 
     def test_llm_null_is_not_overridden_by_false_positive_regex(self):
         llm = FakeLlm(Extraction(app_name=None, region="Sweden Central", team="golden"))
