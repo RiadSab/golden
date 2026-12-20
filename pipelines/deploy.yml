@@ -1,0 +1,363 @@
+# Deploys one Inventaire application: Terraform (infra) then Ansible (config).
+# Queued by the AI agent through the REST API with template parameters,
+# or by hand from Azure DevOps (Run pipeline).
+#
+# Security: parameters reach scripts only through environment variables,
+# never pasted into script text, so a crafted value cannot inject shell code.
+
+name: deploy-${{ parameters.appSlug }}-t${{ parameters.ticketId }}-$(Date:yyyyMMdd)$(Rev:.r)
+
+trigger: none
+pr: none
+
+parameters:
+  - name: appSlug
+    displayName: Application slug (a-z, 0-9, -)
+    type: string
+  - name: appName
+    displayName: Application name as written in the ticket
+    type: string
+    default: " "
+  - name: location
+    displayName: Region (empty = region of the resource group)
+    type: string
+    default: " "
+  - name: ticketId
+    displayName: Azure Boards ticket ID
+    type: string
+    default: "0"
+  - name: cleanupOnFailure
+    displayName: Destroy what was created if the deployment fails
+    type: boolean
+    default: true
+
+pool:
+  name: pool-equipe-golden
+
+variables:
+  - group: golden-azure
+  - name: TF_IN_AUTOMATION
+    value: "true"
+  - name: TF_INPUT
+    value: "0"
+
+stages:
+  - stage: Validate
+    displayName: Validate
+    jobs:
+      - job: validate
+        displayName: Parameters, tests, Terraform validate
+        steps:
+          - template: templates/setup.yml
+
+          - bash: |
+              set -euo pipefail
+              if ! [[ "$APP_SLUG" =~ ^[a-z][a-z0-9-]{1,28}[a-z0-9]$ ]]; then
+                echo "##vso[task.logissue type=error]Invalid appSlug"
+                exit 1
+              fi
+              loc="$(echo "$LOCATION" | xargs)"
+              if [ -n "$loc" ] && ! [[ "$loc" =~ ^[a-z0-9]+$ ]]; then
+                echo "##vso[task.logissue type=error]Invalid location"
+                exit 1
+              fi
+              if ! [[ "$TICKET_ID" =~ ^[0-9]+$ ]]; then
+                echo "##vso[task.logissue type=error]Invalid ticketId"
+                exit 1
+              fi
+              echo "Parameters OK: app=$APP_SLUG ticket=$TICKET_ID location=${loc:-<resource group>}"
+            displayName: Check parameters
+            env:
+              APP_SLUG: ${{ parameters.appSlug }}
+              LOCATION: ${{ parameters.location }}
+              TICKET_ID: ${{ parameters.ticketId }}
+
+          - bash: |
+              set -euo pipefail
+              python3 -m venv "$(Agent.TempDirectory)/venv-backend"
+              . "$(Agent.TempDirectory)/venv-backend/bin/activate"
+              pip install --quiet --disable-pip-version-check -r backend/requirements-dev.txt
+              cd backend && python -m pytest -q
+            displayName: Backend unit tests
+
+          - bash: |
+              set -euo pipefail
+              terraform fmt -check -recursive infra
+              cd infra/app
+              terraform init -input=false -backend=false
+              terraform validate
+            displayName: terraform fmt and validate
+
+          # Never adopt another ticket's application: its state would then be
+          # updated by this run and destroyed by Cleanup if this run fails.
+          # Failing here (before Infra) never triggers Cleanup.
+          - template: templates/terraform-init.yml
+            parameters:
+              appSlug: ${{ parameters.appSlug }}
+
+          - bash: |
+              set -euo pipefail
+              state="$(terraform show -json)"
+              rc=0
+              python3 "$(Build.SourcesDirectory)/tools/state_owner.py" --ticket "$TICKET_ID" <<<"$state" || rc=$?
+              if [ "$rc" -eq 1 ]; then
+                echo "##vso[task.logissue type=error]apps/$APP_SLUG.tfstate belongs to another ticket: refusing to deploy over it"
+              fi
+              exit "$rc"
+            displayName: Check the app state belongs to this ticket
+            workingDirectory: infra/app
+            env:
+              ARM_CLIENT_ID: $(ARM_CLIENT_ID)
+              ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
+              ARM_TENANT_ID: $(ARM_TENANT_ID)
+              ARM_SUBSCRIPTION_ID: $(ARM_SUBSCRIPTION_ID)
+              APP_SLUG: ${{ parameters.appSlug }}
+              TICKET_ID: ${{ parameters.ticketId }}
+
+  - stage: Infra
+    displayName: Infra (Terraform)
+    dependsOn: Validate
+    jobs:
+      - job: apply
+        displayName: terraform apply
+        steps:
+          - template: templates/setup.yml
+
+          - bash: |
+              set -euo pipefail
+              ip=""
+              for url in https://api.ipify.org https://ifconfig.me/ip https://icanhazip.com; do
+                ip="$(curl -fsS --max-time 10 "$url" | tr -d '[:space:]')" || true
+                if [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then break; fi
+                ip=""
+              done
+              if [ -z "$ip" ]; then
+                echo "##vso[task.logissue type=error]Could not find the public address of the deployment machine"
+                exit 1
+              fi
+              echo "SSH will be allowed from $ip/32 only"
+              # Pipeline variables become UPPERCASE env vars: mapped to TF_VAR_ssh_source_cidrs below.
+              echo "##vso[task.setvariable variable=SSH_SOURCE_CIDRS]"'["'"$ip"'/32"]'
+            displayName: Find the deployer public IP (SSH allow-list)
+
+          - template: templates/terraform-init.yml
+            parameters:
+              appSlug: ${{ parameters.appSlug }}
+
+          - bash: |
+              set -euo pipefail
+              export TF_VAR_location="$(echo "$LOCATION" | xargs)"
+              export TF_VAR_app_name="$(echo "$APP_NAME" | xargs)"
+              terraform apply -input=false -auto-approve
+            displayName: terraform apply
+            workingDirectory: infra/app
+            env:
+              ARM_CLIENT_ID: $(ARM_CLIENT_ID)
+              ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
+              ARM_TENANT_ID: $(ARM_TENANT_ID)
+              ARM_SUBSCRIPTION_ID: $(ARM_SUBSCRIPTION_ID)
+              TF_VAR_app_slug: ${{ parameters.appSlug }}
+              TF_VAR_ticket_id: ${{ parameters.ticketId }}
+              TF_VAR_key_vault_name: $(KEY_VAULT_NAME)
+              TF_VAR_ssh_source_cidrs: $(SSH_SOURCE_CIDRS)
+              LOCATION: ${{ parameters.location }}
+              APP_NAME: ${{ parameters.appName }}
+
+          - bash: |
+              set -euo pipefail
+              front="$(terraform output -raw front_url)"
+              api="$(terraform output -raw api_url)"
+              echo "##vso[task.setvariable variable=frontUrl;isOutput=true]$front"
+              echo "##vso[task.setvariable variable=apiUrl;isOutput=true]$api"
+              echo "FRONT_URL=$front"
+              echo "API_URL=$api"
+            name: tfout
+            displayName: Read public URLs
+            workingDirectory: infra/app
+            env:
+              ARM_CLIENT_ID: $(ARM_CLIENT_ID)
+              ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
+              ARM_TENANT_ID: $(ARM_TENANT_ID)
+              ARM_SUBSCRIPTION_ID: $(ARM_SUBSCRIPTION_ID)
+
+  - stage: Configure
+    displayName: Configure (Ansible)
+    dependsOn: Infra
+    jobs:
+      - job: ansible
+        displayName: ansible-playbook site.yml
+        timeoutInMinutes: 30
+        steps:
+          - template: templates/setup.yml
+
+          - template: templates/terraform-init.yml
+            parameters:
+              appSlug: ${{ parameters.appSlug }}
+
+          - bash: |
+              set -euo pipefail
+              umask 077
+              work="$(Agent.TempDirectory)/ansible"
+              mkdir -p "$work"
+              terraform output -raw ssh_private_key > "$work/id"
+              terraform output -json | python3 "$(Build.SourcesDirectory)/tools/tf_to_ansible.py" "$work"
+            displayName: Prepare inventory and secrets (temporary files)
+            workingDirectory: infra/app
+            env:
+              ARM_CLIENT_ID: $(ARM_CLIENT_ID)
+              ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
+              ARM_TENANT_ID: $(ARM_TENANT_ID)
+              ARM_SUBSCRIPTION_ID: $(ARM_SUBSCRIPTION_ID)
+              APP_SLUG: ${{ parameters.appSlug }}
+              APP_NAME: ${{ parameters.appName }}
+              APP_VERSION: 1.0.0+build.$(Build.BuildId)
+
+          - bash: |
+              set -euo pipefail
+              work="$(Agent.TempDirectory)/ansible"
+              ansible-playbook -i "$work/inventory.ini" -e "@$work/vars.json" ansible/site.yml
+            displayName: ansible-playbook
+            env:
+              ANSIBLE_CONFIG: $(Build.SourcesDirectory)/ansible/ansible.cfg
+              ANSIBLE_FORCE_COLOR: "1"
+
+          - bash: rm -rf "$(Agent.TempDirectory)/ansible"
+            displayName: Remove temporary secrets
+            condition: always()
+
+  - stage: Verify
+    displayName: Verify
+    dependsOn:
+      - Infra
+      - Configure
+    variables:
+      FRONT_URL: $[ dependencies.Infra.outputs['apply.tfout.frontUrl'] ]
+      API_URL: $[ dependencies.Infra.outputs['apply.tfout.apiUrl'] ]
+    jobs:
+      - job: smoke
+        displayName: Smoke tests from outside the VM
+        steps:
+          - checkout: none
+
+          - bash: |
+              set -euo pipefail
+              # Each check ends the job on failure. Never write `check && echo ok`:
+              # set -e ignores a failure on the left of && and the job would pass.
+              fail() { echo "##vso[task.logissue type=error]$*"; exit 1; }
+              retry() { for _ in $(seq 1 24); do if "$@"; then return 0; fi; sleep 5; done; return 1; }
+              # Body read in full first: `curl | grep -q` can fail with SIGPIPE under pipefail.
+              front_ok() { local body; body="$(curl -fsS --max-time 10 "$FRONT_URL/")" && grep -qi "<html" <<<"$body"; }
+              health_ok() {
+                curl -fsS --max-time 10 "$1/health" | python3 -c \
+                  'import json,sys; d=json.load(sys.stdin); sys.exit(0 if d.get("status")=="ok" and d.get("database")=="ok" else 1)'
+              }
+
+              retry front_ok || fail "front is not serving its HTML page: $FRONT_URL"
+              echo "front OK: $FRONT_URL"
+              retry health_ok "$FRONT_URL" || fail "/health through the front origin is not ok: $FRONT_URL"
+              echo "health OK through the front origin"
+              retry health_ok "$API_URL" || fail "/health is not ok: $API_URL"
+              echo "health OK: $API_URL"
+
+              # CRUD round trip, removed afterwards
+              id="$(curl -fsS --max-time 10 -X POST "$API_URL/api/items" \
+                    -H 'Content-Type: application/json' \
+                    -d '{"name":"pipeline-smoke-test","quantity":1}' \
+                    | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+              curl -fsS --max-time 10 "$API_URL/api/items/$id" > /dev/null
+              code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -X DELETE "$API_URL/api/items/$id")"
+              [ "$code" = "204" ]
+              echo "CRUD OK"
+            displayName: Front, /health and CRUD
+
+  - stage: Publish
+    displayName: Publish URLs
+    dependsOn:
+      - Infra
+      - Verify
+    variables:
+      FRONT_URL: $[ dependencies.Infra.outputs['apply.tfout.frontUrl'] ]
+      API_URL: $[ dependencies.Infra.outputs['apply.tfout.apiUrl'] ]
+    jobs:
+      - job: publish
+        displayName: urls.json artifact
+        steps:
+          - checkout: none
+
+          - bash: |
+              set -euo pipefail
+              out="$(Build.ArtifactStagingDirectory)/urls"
+              mkdir -p "$out"
+              python3 - "$out" <<'EOF'
+              import json, os, sys
+              data = {
+                  "front_url": os.environ["FRONT_URL"],
+                  "api_url": os.environ["API_URL"],
+                  "app_slug": os.environ["APP_SLUG"],
+                  "ticket_id": os.environ["TICKET_ID"],
+                  "build_id": os.environ["BUILD_ID"],
+              }
+              with open(os.path.join(sys.argv[1], "urls.json"), "w") as fh:
+                  json.dump(data, fh, indent=2)
+              with open(os.path.join(sys.argv[1], "summary.md"), "w") as fh:
+                  fh.write("## Application deployed\n\n```\n")
+                  fh.write(f"FRONT_URL={data['front_url']}\nAPI_URL={data['api_url']}\n```\n")
+              EOF
+              cat "$out/urls.json"
+              echo "##vso[task.uploadsummary]$out/summary.md"
+            displayName: Write urls.json
+            env:
+              APP_SLUG: ${{ parameters.appSlug }}
+              TICKET_ID: ${{ parameters.ticketId }}
+              BUILD_ID: $(Build.BuildId)
+
+          - task: PublishBuildArtifacts@1
+            displayName: Publish artifact "urls"
+            inputs:
+              PathtoPublish: $(Build.ArtifactStagingDirectory)/urls
+              ArtifactName: urls
+
+  # Leave nothing half-built: if a stage after Infra failed, destroy this app.
+  - ${{ if eq(parameters.cleanupOnFailure, true) }}:
+      - stage: Cleanup
+        displayName: Cleanup after failure
+        dependsOn:
+          - Infra
+          - Configure
+          - Verify
+          - Publish
+        condition: and(failed(), in(dependencies.Infra.result, 'Succeeded', 'SucceededWithIssues', 'Failed'))
+        jobs:
+          - job: destroy
+            displayName: terraform destroy
+            steps:
+              - template: templates/setup.yml
+
+              - template: templates/terraform-init.yml
+                parameters:
+                  appSlug: ${{ parameters.appSlug }}
+
+              - bash: |
+                  set -euo pipefail
+                  # Validate refused another ticket's state; checked again so that
+                  # this destroy can never delete an application it did not create.
+                  state="$(terraform show -json)"
+                  rc=0
+                  python3 "$(Build.SourcesDirectory)/tools/state_owner.py" --ticket "$TICKET_ID" <<<"$state" || rc=$?
+                  if [ "$rc" -eq 1 ]; then
+                    echo "##vso[task.logissue type=error]apps/$APP_SLUG.tfstate belongs to another ticket: not destroyed"
+                  fi
+                  [ "$rc" -eq 0 ] || exit "$rc"
+                  terraform destroy -input=false -auto-approve
+                displayName: terraform destroy
+                workingDirectory: infra/app
+                env:
+                  ARM_CLIENT_ID: $(ARM_CLIENT_ID)
+                  ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
+                  ARM_TENANT_ID: $(ARM_TENANT_ID)
+                  ARM_SUBSCRIPTION_ID: $(ARM_SUBSCRIPTION_ID)
+                  APP_SLUG: ${{ parameters.appSlug }}
+                  TICKET_ID: ${{ parameters.ticketId }}
+                  TF_VAR_app_slug: ${{ parameters.appSlug }}
+                  TF_VAR_key_vault_name: $(KEY_VAULT_NAME)
+                  TF_VAR_ssh_source_cidrs: '["127.0.0.1/32"]'
