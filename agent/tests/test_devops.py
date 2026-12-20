@@ -112,7 +112,7 @@ class ClientTests(unittest.TestCase):
             json.loads(req.data),
             [
                 {"op": "test", "path": "/rev", "value": 4},
-                {"op": "add", "path": "/fields/System.Tags", "value": "a; agent:deployed"},
+                {"op": "replace", "path": "/fields/System.Tags", "value": "a; agent:deployed"},
             ],
         )
 

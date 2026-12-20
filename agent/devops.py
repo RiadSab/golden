@@ -155,7 +155,9 @@ class DevOpsClient:
         ops = []
         if expected_rev is not None:
             ops.append({"op": "test", "path": "/rev", "value": expected_rev})
-        ops.append({"op": "add", "path": "/fields/System.Tags", "value": "; ".join(tags)})
+        # "replace", not "add": Azure DevOps merges an "add" into the existing tags, so
+        # old agent:<state> tags piled up (checked live on a test ticket on 2026-12-20).
+        ops.append({"op": "replace", "path": "/fields/System.Tags", "value": "; ".join(tags)})
         data = self._send(
             "PATCH",
             f"{self._base}/_apis/wit/workitems/{ticket_id}?{API}",
