@@ -1,0 +1,91 @@
+# Destroys one application (its 7 resources and its Key Vault secrets).
+# Shared resources (Storage Account, Key Vault) are never touched.
+# Safe to run twice: destroying an empty state succeeds.
+# Queued for a ticket, it destroys only that ticket's resources: a state tagged
+# with another ticket is left alone (tools/state_owner.py).
+
+name: destroy-${{ parameters.appSlug }}-t${{ parameters.ticketId }}-$(Date:yyyyMMdd)$(Rev:.r)
+
+trigger: none
+pr: none
+
+parameters:
+  - name: appSlug
+    displayName: Application slug
+    type: string
+  - name: ticketId
+    displayName: Azure Boards ticket ID
+    type: string
+    default: "0"
+
+pool:
+  name: pool-equipe-golden
+
+variables:
+  - group: golden-azure
+  - name: TF_IN_AUTOMATION
+    value: "true"
+  - name: TF_INPUT
+    value: "0"
+
+stages:
+  - stage: Destroy
+    jobs:
+      - job: destroy
+        displayName: terraform destroy
+        steps:
+          - template: templates/setup.yml
+
+          - bash: |
+              set -euo pipefail
+              if ! [[ "$APP_SLUG" =~ ^[a-z][a-z0-9-]{1,28}[a-z0-9]$ ]]; then
+                echo "##vso[task.logissue type=error]Invalid appSlug"
+                exit 1
+              fi
+            displayName: Check parameters
+            env:
+              APP_SLUG: ${{ parameters.appSlug }}
+
+          - template: templates/terraform-init.yml
+            parameters:
+              appSlug: ${{ parameters.appSlug }}
+
+          - bash: |
+              set -euo pipefail
+              # Read the state on its own line: inside `if [ -z "$(…)" ]` a failed read
+              # gives empty output, set -e ignores it, and the job reports success.
+              if ! resources="$(terraform state list)"; then
+                echo "##vso[task.logissue type=error]Cannot read apps/$APP_SLUG.tfstate: nothing destroyed"
+                exit 1
+              fi
+              if [ -z "$resources" ]; then
+                echo "Nothing to destroy for $APP_SLUG (empty state)."
+                exit 0
+              fi
+              # Queued for a ticket (not by hand, ticketId 0): destroy only what this
+              # ticket created. Another ticket's app on the same slug is left alone,
+              # and this ticket has nothing left to destroy.
+              if [ "$TICKET_ID" != "0" ]; then
+                state="$(terraform show -json)"
+                rc=0
+                python3 "$(Build.SourcesDirectory)/tools/state_owner.py" --ticket "$TICKET_ID" <<<"$state" || rc=$?
+                if [ "$rc" -eq 1 ]; then
+                  echo "##vso[task.logissue type=warning]apps/$APP_SLUG.tfstate belongs to another ticket: nothing to destroy"
+                  exit 0
+                fi
+                [ "$rc" -eq 0 ] || exit "$rc"
+              fi
+              terraform destroy -input=false -auto-approve
+            displayName: terraform destroy
+            workingDirectory: infra/app
+            env:
+              ARM_CLIENT_ID: $(ARM_CLIENT_ID)
+              ARM_CLIENT_SECRET: $(ARM_CLIENT_SECRET)
+              ARM_TENANT_ID: $(ARM_TENANT_ID)
+              ARM_SUBSCRIPTION_ID: $(ARM_SUBSCRIPTION_ID)
+              APP_SLUG: ${{ parameters.appSlug }}
+              TICKET_ID: ${{ parameters.ticketId }}
+              TF_VAR_app_slug: ${{ parameters.appSlug }}
+              TF_VAR_key_vault_name: $(KEY_VAULT_NAME)
+              # Not used by destroy, but the variable has no default.
+              TF_VAR_ssh_source_cidrs: '["127.0.0.1/32"]'
