@@ -53,6 +53,8 @@ MAX_DESTROY_ATTEMPTS = 3
 # After a successful run, how long the agent waits for the URLs to answer before
 # treating the deployment as failed. URLs are never published before they answer.
 HEALTH_GRACE_SECONDS = 300
+# In AGENT_DATA_DIR: while this file exists, the agent takes no action at all.
+PAUSE_FILE = "PAUSE"
 URL_RE = re.compile(r"^http://[A-Za-z0-9.-]+(:\d{1,5})?/?$")
 # Read back from our own deployment comment after a restart.
 _APP_LINE = re.compile(r"Application : (.+?) \(nom technique")
@@ -158,13 +160,28 @@ class Engine:
         self._unhealthy_since: dict[tuple[int, int], float] = {}  # (ticket, run) -> first failed check
         self._request_checks: dict[int, tuple[str, bool]] = {}  # ticket -> (fingerprint, still requested)
         self._reported_holders: set[int] = set()
+        self._paused = False
 
     def _check_urls_health(self, front_url: str, api_url: str) -> bool:
         if self._custom_health is not None:
             return self._custom_health(api_url)
         return check_health(api_url, HttpClient(retries=0), front_url=front_url)
 
+    @property
+    def pause_file(self):
+        return self.cfg.data_dir / PAUSE_FILE
+
     def run_cycle(self) -> dict[str, int]:
+        # Global stop switch for a human: while the file exists the agent reads
+        # nothing and changes nothing. Deleting it resumes where it stopped.
+        if self.pause_file.exists():
+            if not self._paused:
+                log.warning("agent paused by a human (%s exists): no action until it is removed", self.pause_file)
+                self._paused = True
+            return {"paused": 1}
+        if self._paused:
+            log.warning("agent resumed (%s removed)", self.pause_file)
+            self._paused = False
         ids = self.devops.query_ids(self.wiql)
         tickets = [Ticket.from_api(w) for w in self.devops.get_work_items(ids)] if ids else []
         known = set(ids)

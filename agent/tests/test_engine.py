@@ -1,7 +1,9 @@
 """Scenario tests of the decision engine (S1-S11 of the problem statement)."""
 
+import tempfile
 import unittest
 from datetime import UTC, datetime
+from pathlib import Path
 
 from agent import messages
 from agent.devops import Run, Stage
@@ -1033,3 +1035,30 @@ class ProgressTests(EngineTestCase):
         self.cycle()
         self.assertIn("agent:deployed", self.state(1))
         self.assertIn("Reçu de déploiement", self.devops.comment_texts(1)[-1])
+
+
+class PauseFileTests(EngineTestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        super().setUp()
+
+    def make_engine(self, extractor=None, **cfg):
+        return super().make_engine(extractor, data_dir=Path(self.tmp.name), **cfg)
+
+    def test_nothing_happens_while_the_file_exists(self):
+        (Path(self.tmp.name) / "PAUSE").touch()
+        self.devops.add_ticket(1, "Déploiement", COMPLETE)
+        self.assertEqual(self.engine.run_cycle(), {"paused": 1})
+        self.assertEqual(self.devops.queued, [])
+        self.assertEqual(self.devops.comment_texts(1), [])
+        self.assertEqual(self.devops.tags(1), [])
+
+    def test_removing_the_file_resumes(self):
+        pause = Path(self.tmp.name) / "PAUSE"
+        pause.touch()
+        self.devops.add_ticket(1, "Déploiement", COMPLETE)
+        self.cycle()
+        pause.unlink()
+        self.cycle()
+        self.assertIn("agent:deploying", self.state(1))
