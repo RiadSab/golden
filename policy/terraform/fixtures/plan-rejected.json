@@ -1,0 +1,455 @@
+{
+ "format_version": "1.2",
+ "terraform_version": "1.16.1",
+ "resource_changes": [
+  {
+   "address": "terraform_data.region_guard",
+   "mode": "managed",
+   "type": "terraform_data",
+   "name": "region_guard",
+   "provider_name": "registry.terraform.io/hashicorp/builtin/terraform",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "input": "swedencentral",
+     "triggers_replace": null
+    },
+    "after_unknown": {
+     "id": true
+    }
+   }
+  },
+  {
+   "address": "tls_private_key.ssh",
+   "mode": "managed",
+   "type": "tls_private_key",
+   "name": "ssh",
+   "provider_name": "registry.terraform.io/hashicorp/tls",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "algorithm": "RSA",
+     "rsa_bits": 4096,
+     "ecdsa_curve": "P224"
+    },
+    "after_unknown": {
+     "private_key_openssh": true,
+     "public_key_openssh": true
+    }
+   }
+  },
+  {
+   "address": "random_password.db",
+   "mode": "managed",
+   "type": "random_password",
+   "name": "db",
+   "provider_name": "registry.terraform.io/hashicorp/random",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "length": 32,
+     "special": false
+    },
+    "after_unknown": {
+     "result": true
+    }
+   }
+  },
+  {
+   "address": "azurerm_key_vault_secret.db_password",
+   "mode": "managed",
+   "type": "azurerm_key_vault_secret",
+   "name": "db_password",
+   "provider_name": "registry.terraform.io/hashicorp/azurerm",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "inventaire-db-password",
+     "key_vault_id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-equipe-golden/providers/Microsoft.KeyVault/vaults/kv-golden",
+     "content_type": "password",
+     "tags": {
+      "team": "golden",
+      "ticket": "177",
+      "app": "inventaire"
+     }
+    },
+    "after_unknown": {
+     "value": true
+    }
+   }
+  },
+  {
+   "address": "azurerm_key_vault_secret.ssh_private_key",
+   "mode": "managed",
+   "type": "azurerm_key_vault_secret",
+   "name": "ssh_private_key",
+   "provider_name": "registry.terraform.io/hashicorp/azurerm",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "inventaire-ssh-private-key",
+     "key_vault_id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-equipe-golden/providers/Microsoft.KeyVault/vaults/kv-golden",
+     "content_type": "ssh-private-key",
+     "tags": {
+      "team": "golden",
+      "ticket": "177",
+      "app": "inventaire"
+     }
+    },
+    "after_unknown": {
+     "value": true
+    }
+   }
+  },
+  {
+   "address": "module.app.azurerm_virtual_network.this",
+   "mode": "managed",
+   "type": "azurerm_virtual_network",
+   "name": "this",
+   "provider_name": "registry.terraform.io/hashicorp/azurerm",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "vnet-inventaire",
+     "location": "swedencentral",
+     "resource_group_name": "rg-equipe-golden",
+     "address_space": [
+      "10.10.0.0/16"
+     ],
+     "tags": {
+      "team": "golden",
+      "ticket": "177",
+      "app": "inventaire",
+      "managed-by": "agent"
+     }
+    },
+    "after_unknown": {
+     "id": true
+    }
+   },
+   "module_address": "module.app"
+  },
+  {
+   "address": "module.app.azurerm_subnet.this",
+   "mode": "managed",
+   "type": "azurerm_subnet",
+   "name": "this",
+   "provider_name": "registry.terraform.io/hashicorp/azurerm",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "snet-inventaire",
+     "resource_group_name": "rg-equipe-golden",
+     "virtual_network_name": "vnet-inventaire",
+     "address_prefixes": [
+      "10.10.1.0/24"
+     ]
+    },
+    "after_unknown": {
+     "id": true
+    }
+   },
+   "module_address": "module.app"
+  },
+  {
+   "address": "module.app.azurerm_network_security_group.this",
+   "mode": "managed",
+   "type": "azurerm_network_security_group",
+   "name": "this",
+   "provider_name": "registry.terraform.io/hashicorp/azurerm",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "nsg-inventaire",
+     "location": "swedencentral",
+     "resource_group_name": "rg-equipe-golden",
+     "security_rule": [
+      {
+       "name": "allow-http-front",
+       "priority": 100,
+       "direction": "Inbound",
+       "access": "Allow",
+       "protocol": "Tcp",
+       "source_port_range": "*",
+       "source_port_ranges": [],
+       "destination_port_range": "80",
+       "destination_port_ranges": [],
+       "source_address_prefix": "Internet",
+       "source_address_prefixes": [],
+       "destination_address_prefix": "*",
+       "destination_address_prefixes": [],
+       "description": "",
+       "source_application_security_group_ids": [],
+       "destination_application_security_group_ids": []
+      },
+      {
+       "name": "allow-http-api",
+       "priority": 110,
+       "direction": "Inbound",
+       "access": "Allow",
+       "protocol": "Tcp",
+       "source_port_range": "*",
+       "source_port_ranges": [],
+       "destination_port_range": "8000",
+       "destination_port_ranges": [],
+       "source_address_prefix": "Internet",
+       "source_address_prefixes": [],
+       "destination_address_prefix": "*",
+       "destination_address_prefixes": [],
+       "description": "",
+       "source_application_security_group_ids": [],
+       "destination_application_security_group_ids": []
+      },
+      {
+       "name": "allow-ssh-deployer",
+       "priority": 120,
+       "direction": "Inbound",
+       "access": "Allow",
+       "protocol": "Tcp",
+       "source_port_range": "*",
+       "source_port_ranges": [],
+       "destination_port_range": "22",
+       "destination_port_ranges": [],
+       "source_address_prefix": "*",
+       "source_address_prefixes": [],
+       "destination_address_prefix": "*",
+       "destination_address_prefixes": [],
+       "description": "",
+       "source_application_security_group_ids": [],
+       "destination_application_security_group_ids": []
+      },
+      {
+       "name": "deny-all-other-inbound",
+       "priority": 4000,
+       "direction": "Inbound",
+       "access": "Deny",
+       "protocol": "*",
+       "source_port_range": "*",
+       "source_port_ranges": [],
+       "destination_port_range": "*",
+       "destination_port_ranges": [],
+       "source_address_prefix": "*",
+       "source_address_prefixes": [],
+       "destination_address_prefix": "*",
+       "destination_address_prefixes": [],
+       "description": "",
+       "source_application_security_group_ids": [],
+       "destination_application_security_group_ids": []
+      }
+     ],
+     "tags": {
+      "team": "golden",
+      "ticket": "177",
+      "app": "inventaire",
+      "managed-by": "agent"
+     }
+    },
+    "after_unknown": {
+     "id": true
+    }
+   },
+   "module_address": "module.app"
+  },
+  {
+   "address": "module.app.azurerm_subnet_network_security_group_association.this",
+   "mode": "managed",
+   "type": "azurerm_subnet_network_security_group_association",
+   "name": "this",
+   "provider_name": "registry.terraform.io/hashicorp/azurerm",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {},
+    "after_unknown": {
+     "id": true,
+     "subnet_id": true,
+     "network_security_group_id": true
+    }
+   },
+   "module_address": "module.app"
+  },
+  {
+   "address": "module.app.azurerm_public_ip.this",
+   "mode": "managed",
+   "type": "azurerm_public_ip",
+   "name": "this",
+   "provider_name": "registry.terraform.io/hashicorp/azurerm",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "pip-inventaire",
+     "location": "swedencentral",
+     "resource_group_name": "rg-equipe-golden",
+     "allocation_method": "Static",
+     "sku": "Standard",
+     "domain_name_label": "golden-inventaire",
+     "zones": null,
+     "tags": {
+      "team": "golden",
+      "ticket": "177",
+      "app": "inventaire",
+      "managed-by": "agent"
+     }
+    },
+    "after_unknown": {
+     "id": true,
+     "ip_address": true,
+     "fqdn": true
+    }
+   },
+   "module_address": "module.app"
+  },
+  {
+   "address": "module.app.azurerm_network_interface.this",
+   "mode": "managed",
+   "type": "azurerm_network_interface",
+   "name": "this",
+   "provider_name": "registry.terraform.io/hashicorp/azurerm",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "nic-inventaire",
+     "location": "swedencentral",
+     "resource_group_name": "rg-equipe-golden",
+     "ip_configuration": [
+      {
+       "name": "primary",
+       "private_ip_address_allocation": "Dynamic"
+      }
+     ],
+     "tags": {
+      "team": "golden",
+      "ticket": "177",
+      "app": "inventaire",
+      "managed-by": "agent"
+     }
+    },
+    "after_unknown": {
+     "id": true
+    }
+   },
+   "module_address": "module.app"
+  },
+  {
+   "address": "module.app.azurerm_linux_virtual_machine.this",
+   "mode": "managed",
+   "type": "azurerm_linux_virtual_machine",
+   "name": "this",
+   "provider_name": "registry.terraform.io/hashicorp/azurerm",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "vm-inventaire",
+     "computer_name": "inventaire",
+     "location": "westeurope",
+     "resource_group_name": "rg-equipe-golden",
+     "size": "Standard_D8as_v6",
+     "admin_username": "azureuser",
+     "admin_password": null,
+     "disable_password_authentication": true,
+     "disk_controller_type": "NVMe",
+     "zone": "1",
+     "admin_ssh_key": [
+      {
+       "username": "azureuser"
+      }
+     ],
+     "os_disk": [
+      {
+       "name": "osdisk-inventaire",
+       "caching": "ReadWrite",
+       "storage_account_type": "StandardSSD_LRS",
+       "disk_size_gb": 30
+      }
+     ],
+     "source_image_reference": [
+      {
+       "publisher": "Canonical",
+       "offer": "ubuntu-24_04-lts",
+       "sku": "server",
+       "version": "latest"
+      }
+     ],
+     "tags": {
+      "team": "golden",
+      "ticket": "177",
+      "app": "inventaire",
+      "managed-by": "agent"
+     }
+    },
+    "after_unknown": {
+     "id": true,
+     "public_ip_address": true,
+     "admin_ssh_key": [
+      {
+       "public_key": true
+      }
+     ]
+    }
+   },
+   "module_address": "module.app"
+  },
+  {
+   "address": "azurerm_postgresql_flexible_server.db",
+   "mode": "managed",
+   "type": "azurerm_postgresql_flexible_server",
+   "name": "db",
+   "provider_name": "registry.terraform.io/hashicorp/azurerm",
+   "change": {
+    "actions": [
+     "create"
+    ],
+    "before": null,
+    "after": {
+     "name": "pg-inventaire",
+     "location": "swedencentral",
+     "resource_group_name": "rg-equipe-golden",
+     "tags": {
+      "team": "golden",
+      "ticket": "177",
+      "app": "inventaire",
+      "managed-by": "agent"
+     }
+    },
+    "after_unknown": {
+     "id": true
+    }
+   }
+  }
+ ]
+}
